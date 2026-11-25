@@ -435,7 +435,10 @@ COUNT_UNAVAILABLE_LINE = (
     '<p id="run-count-unavailable">Run count unavailable: '
     "no readable runs table in {db}</p>\n"
 )
-OUTCOME_LINE = '<p>Latest run outcome: <strong id="latest-run-outcome">{}</strong></p>\n'
+# Formatted with the escaped outcome twice: the styling hook, then the word shown.
+OUTCOME_LINE = (
+    '<p>Latest run outcome: <strong id="latest-run-outcome" data-status="{0}">{0}</strong></p>\n'
+)
 REASON_LINE = '<p>Latest run reason: <span id="latest-run-reason">{}</span></p>\n'
 NOT_ENDED_LINE = '<p id="latest-run-not-ended">Latest run has not ended yet</p>\n'
 LATEST_UNAVAILABLE_LINE = (
@@ -516,6 +519,7 @@ def document(title, heading, body, refresh=None):
         '<meta charset="utf-8">\n'
         f"{refresh_line}"
         f"<title>{title}</title>\n"
+        f"<style>\n{importlib.import_module('viewer').STYLESHEET}</style>\n"
         "</head>\n"
         "<body>\n"
         f"<h1>{heading}</h1>\n"
@@ -525,12 +529,17 @@ def document(title, heading, body, refresh=None):
     )
 
 
+def _unmarked(status):
+    """The status word inside the ``<mark>`` the runs page puts on a run not ended."""
+    return status.removeprefix("<mark>").removesuffix("</mark>")
+
+
 def run_row(run_id, status, request, created=CREATED_TEXT, duration="3m 7s"):
     """The table line the /runs page shows for one run; the texts are already escaped."""
     return (
         f'<tr id="run-{run_id}">'
         f'<td class="run-id"><a href="/runs/{run_id}">{run_id}</a></td>'
-        f'<td class="run-status">{status}</td>'
+        f'<td class="run-status" data-status="{_unmarked(status)}">{status}</td>'
         f'<td class="run-request">{request}</td>'
         f'<td class="run-created">{created}</td>'
         f'<td class="run-duration">{duration}</td>'
@@ -555,7 +564,7 @@ def run_facts(
         f'<dt>Request</dt><dd id="run-request">{request}</dd>\n'
         f'<dt>Target</dt><dd id="run-target">{target}</dd>\n'
         f'<dt>Branch</dt><dd id="run-branch">{branch}</dd>\n'
-        f'<dt>{label}</dt><dd id="run-status">{status}</dd>\n'
+        f'<dt>{label}</dt><dd id="run-status" data-status="{status}">{status}</dd>\n'
         + reason_line
         + f'<dt>Attempt limit</dt><dd id="run-attempt-limit">{attempt_limit}</dd>\n'
         "</dl>\n"
@@ -573,7 +582,7 @@ def step_row(
         f'<td class="step-persona">{persona}</td>'
         f'<td class="step-attempt">{attempt}</td>'
         f'<td class="step-duration">{duration}</td>'
-        f'<td class="step-result">{result}</td>'
+        f'<td class="step-result" data-result="{result}">{result}</td>'
         f'<td class="step-checks">{checks}</td>'
         "</tr>\n"
     )
@@ -601,9 +610,9 @@ FULL_BLOCKS = {
     "</dl>\n",
     "checks": '<table id="checks">\n<thead>\n'
     "<tr><th>Name</th><th>Result</th><th>Note</th></tr>\n</thead>\n<tbody>\n"
-    '<tr><td class="check-name">guard</td><td class="check-result">passed</td>'
+    '<tr><td class="check-name">guard</td><td class="check-result" data-result="passed">passed</td>'
     '<td class="check-note"><pre></pre></td></tr>\n'
-    '<tr><td class="check-name">tests</td><td class="check-result">failed</td>'
+    '<tr><td class="check-name">tests</td><td class="check-result" data-result="failed">failed</td>'
     '<td class="check-note"><pre>1 failed</pre></td></tr>\n' + TABLE_CLOSE,
     "events": '<table id="events">\n<thead>\n'
     "<tr><th>Time</th><th>Kind</th><th>Summary</th></tr>\n</thead>\n<tbody>\n"
@@ -634,7 +643,7 @@ def step_body(
         f'<dt>Name</dt><dd id="step-name">{name}</dd>\n'
         f'<dt>Persona</dt><dd id="step-persona">{persona}</dd>\n'
         f'<dt>Attempt</dt><dd id="step-attempt">{attempt}</dd>\n'
-        f'<dt>Result</dt><dd id="step-result">{result}</dd>\n'
+        f'<dt>Result</dt><dd id="step-result" data-result="{result}">{result}</dd>\n'
         f'<dt>Duration</dt><dd id="step-duration">{duration}</dd>\n'
         f'</dl>\n<h2>Asked</h2>\n<pre id="step-asked">{asked}</pre>\n'
         f"<h2>Produced</h2>\n{produced}<h2>Checks</h2>\n{checks}<h2>Events</h2>\n{events}"
@@ -2108,7 +2117,7 @@ def test_render_run_page_escapes_every_stored_text_at_once(viewer):
     page = render_run(viewer, run, [step], events=events)
     assert "<u>" not in page
     assert nasty not in page
-    assert page.count(html.escape(nasty)) == 11
+    assert page.count(html.escape(nasty)) == 12  # the outcome twice: hook and word
 
 
 # ----------------------------------------------------------------- read_step_page_data
@@ -2327,7 +2336,7 @@ def test_get_run_page_refreshes_and_names_the_current_step_for_a_running_run_onl
     assert running.count("http-equiv") == 1
     assert running.count(CURRENT_STEP_START.format("test")) == 1
     assert b"http-equiv" not in ended
-    assert b"current-step" not in ended
+    assert b'current-step"' not in ended  # neither id; the stylesheet names both
 
 
 def test_get_home_shows_the_open_run_first_and_get_runs_marks_it(viewer, home, port):

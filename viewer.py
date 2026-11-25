@@ -517,6 +517,187 @@ def read_step_page_data(run_id: int, step_id: int) -> StepPageData:
 REFRESH_SECONDS = 5  # how often the page of a run that has not ended reloads itself
 
 
+# The one stylesheet, inlined in every page's head so each page is whole on its own:
+# nothing to fetch on a live page's reload, and a saved page keeps its look. Outcome
+# colours and symbols key off the data-status and data-result attributes, which hold
+# the word shown, so the word itself is always on the page and colour is never alone.
+STYLESHEET = """\
+:root {
+  color-scheme: light dark;
+  --bg: #f7f6f2; --surface: #ffffff; --sunken: #f0eee8;
+  --text: #1f2328; --muted: #646a73; --faint: #8b9099;
+  --rule: #e2dfd7; --rule-strong: #cfcbc1;
+  --accent: #0e6b6b;
+  --ok: #1a7f37; --bad: #b42318; --attn: #9a6700; --live: #0b5cad; --neutral: #646a73;
+  --sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --mono: ui-monospace, "SF Mono", "Cascadia Mono", "JetBrains Mono", Menlo, Consolas,
+    "DejaVu Sans Mono", monospace;
+  --fs-xs: 0.75rem; --fs-sm: 0.8125rem; --fs-md: 0.9375rem; --fs-lg: 1.125rem;
+  --fs-xl: 1.5rem;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #131518; --surface: #1a1d21; --sunken: #101215;
+    --text: #e4e2dd; --muted: #9ba1a9; --faint: #737982;
+    --rule: #2a2e34; --rule-strong: #3a3f46;
+    --accent: #5cc6c0;
+    --ok: #56c271; --bad: #f2776c; --attn: #d9ad3c; --live: #6cb2ff; --neutral: #9ba1a9;
+  }
+}
+*, *::before, *::after { box-sizing: border-box; }
+html { background: var(--bg); }
+body {
+  margin: 0 auto; max-width: 84rem; padding: 1.75rem 2rem 4rem;
+  font: var(--fs-md)/1.5 var(--sans); color: var(--text); background: var(--bg);
+  border-top: 3px solid var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+h1 {
+  font-size: var(--fs-xl); font-weight: 650; letter-spacing: -0.01em;
+  margin: 0 0 1.25rem; line-height: 1.25;
+}
+h2 {
+  font-size: var(--fs-sm); font-weight: 650; text-transform: uppercase;
+  letter-spacing: 0.06em; color: var(--muted);
+  margin: 2.25rem 0 0.6rem; padding-bottom: 0.35rem; border-bottom: 1px solid var(--rule);
+}
+p { margin: 0.4rem 0; max-width: 80ch; }
+a { color: var(--accent); text-decoration-thickness: 1px; text-underline-offset: 2px; }
+a:hover { text-decoration-thickness: 2px; }
+strong { font-weight: 650; }
+pre, code, .run-id, .run-created, .run-duration, .step-attempt, .step-duration,
+.step-checks, .event-time, .event-kind, .check-name, #run-branch, #run-target,
+#run-attempt-limit, #step-name, #step-attempt, #step-duration, #run-count {
+  font-family: var(--mono); font-size: var(--fs-sm);
+}
+
+/* Facts about one run or one step: a two-column list. */
+dl#run, dl#step {
+  display: grid; grid-template-columns: max-content minmax(0, 1fr);
+  align-items: baseline; gap: 0.35rem 1.5rem; margin: 0 0 1.5rem; padding: 1rem 1.25rem;
+  background: var(--surface); border: 1px solid var(--rule); border-radius: 6px;
+}
+dl#step { width: fit-content; min-width: min(100%, 28rem); }
+dl#run dt, dl#step dt { color: var(--muted); font-size: var(--fs-sm); }
+dl#run dd, dl#step dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+#run-request {
+  max-width: 80ch; max-height: 13.5rem; overflow: auto; padding: 0.5rem 0.75rem;
+  background: var(--sunken); border: 1px solid var(--rule); border-radius: 4px;
+}
+#run-reason { max-width: 80ch; }
+
+/* Tables: dense rows, quiet rules, numbers right-aligned. */
+table {
+  width: 100%; border-collapse: collapse; background: var(--surface);
+  border: 1px solid var(--rule); border-radius: 6px; font-size: var(--fs-md);
+}
+th {
+  text-align: left; font-size: var(--fs-xs); font-weight: 650; color: var(--muted);
+  text-transform: uppercase; letter-spacing: 0.05em; white-space: nowrap;
+  padding: 0.5rem 0.75rem; border-bottom: 1px solid var(--rule-strong);
+  background: var(--sunken); position: sticky; top: 0;
+}
+td {
+  padding: 0.35rem 0.75rem; border-bottom: 1px solid var(--rule); vertical-align: baseline;
+}
+td a { text-decoration: none; }
+td a:hover { text-decoration: underline; }
+tbody tr:last-child td { border-bottom: 0; }
+tbody tr:hover td { background: color-mix(in srgb, var(--accent) 5%, transparent); }
+.run-id, .run-created, .run-duration, .step-attempt, .step-duration, .event-time,
+.run-status, .step-result, .check-result { white-space: nowrap; }
+.run-duration, .step-attempt, .step-duration { text-align: right; }
+table#runs th:nth-child(5), table#steps th:nth-child(3), table#steps th:nth-child(4) {
+  text-align: right;
+}
+.run-request, .event-summary { overflow-wrap: anywhere; }
+.run-request { max-width: 60ch; }
+.run-created, .event-time { color: var(--muted); }
+.event-time { width: 1%; }
+.event-kind { color: var(--muted); white-space: nowrap; width: 1%; }
+.step-persona { color: var(--muted); }
+.step-name { white-space: nowrap; }
+.step-checks { color: var(--faint); font-size: var(--fs-xs); line-height: 1.6; }
+.check-failed { color: var(--bad); font-weight: 650; }
+.check-failed::before { content: "\\2717\\00a0"; }
+.check-name { width: 1%; white-space: nowrap; }
+.check-result { width: 1%; }
+
+/* Outcome words: a colour, a symbol and the word itself. */
+[data-status], [data-result] { font-weight: 600; }
+[data-status]::before, [data-result]::before {
+  display: inline-block; width: 1.1em; text-align: center; margin-right: 0.3em;
+}
+[data-status="accepted"], [data-status="answered"],
+[data-result="passed"] { color: var(--ok); }
+[data-status="accepted"]::before, [data-status="answered"]::before,
+[data-result="passed"]::before { content: "\\2713"; }
+[data-status="rejected"], [data-result="failed"] { color: var(--bad); }
+[data-status="rejected"]::before, [data-result="failed"]::before { content: "\\2717"; }
+[data-status="needs-me"] { color: var(--attn); }
+[data-status="needs-me"]::before { content: "!"; }
+[data-status="inconclusive"] { color: var(--neutral); }
+[data-status="inconclusive"]::before { content: "?"; }
+[data-status="planning"], [data-status="awaiting_approval"], [data-status="working"],
+[data-result="not finished"] { color: var(--live); }
+[data-status="planning"]::before, [data-status="awaiting_approval"]::before,
+[data-status="working"]::before, [data-result="not finished"]::before { content: "\\25cf"; }
+tr:has([data-result="failed"]) td:first-child,
+tr:has([data-status="rejected"]) td:first-child {
+  box-shadow: inset 3px 0 0 var(--bad);
+}
+tr:has([data-status="needs-me"]) td:first-child { box-shadow: inset 3px 0 0 var(--attn); }
+tr:has(mark) td, tr:has([data-result="not finished"]) td {
+  background: color-mix(in srgb, var(--live) 7%, transparent);
+}
+mark { background: none; color: inherit; }
+
+/* Long text: comfortable measure, scrolled inside its box instead of stretching. */
+pre {
+  margin: 0; padding: 0.75rem 1rem; max-height: 28rem; overflow: auto;
+  white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.45;
+  background: var(--sunken); border: 1px solid var(--rule); border-radius: 6px;
+  tab-size: 4;
+}
+pre:empty { display: none; }
+#step-asked:empty { display: block; padding: 0; background: none; border: 0; }
+#step-asked:empty::before { content: "(empty)"; color: var(--faint); font-style: italic; }
+#step-asked { max-width: 100ch; max-height: 32rem; }
+dl#step-produced { margin: 0; }
+dl#step-produced dt {
+  font-family: var(--mono); font-size: var(--fs-sm); color: var(--muted);
+  margin: 0.9rem 0 0.3rem;
+}
+dl#step-produced dt:first-child { margin-top: 0; }
+dl#step-produced dd { margin: 0; max-width: 100ch; }
+.check-note pre { max-height: 18rem; padding: 0.5rem 0.75rem; font-size: var(--fs-xs); }
+
+/* One-line notices: what is running now, what is missing, what could not be read. */
+#open-run, #current-step {
+  padding: 0.6rem 0.9rem; margin: 0 0 1rem; max-width: none;
+  background: color-mix(in srgb, var(--live) 8%, var(--surface));
+  border: 1px solid color-mix(in srgb, var(--live) 30%, var(--rule));
+  border-left: 3px solid var(--live); border-radius: 6px;
+}
+#open-run::before, #current-step::before {
+  content: "\\25cf\\00a0"; color: var(--live);
+}
+#no-current-step, #latest-run-not-ended { color: var(--muted); margin: 0 0 1rem; }
+[id$="-unavailable"], #run-not-found, #step-not-found {
+  padding: 0.6rem 0.9rem; max-width: none; color: var(--text);
+  background: color-mix(in srgb, var(--attn) 10%, var(--surface));
+  border: 1px solid color-mix(in srgb, var(--attn) 35%, var(--rule));
+  border-left: 3px solid var(--attn); border-radius: 6px;
+}
+[id$="-unavailable"]::before, #run-not-found::before, #step-not-found::before {
+  content: "!\\00a0"; color: var(--attn); font-weight: 700;
+}
+[id^="no-"]:not(#no-current-step) { color: var(--muted); font-style: italic; }
+#runs-link { font-weight: 600; }
+#run-count { font-size: var(--fs-lg); }
+"""
+
+
 def _document(title: str, body: str, refresh: int | None = None) -> str:
     """Return a full HTML document; ``body`` is lines each ending in a newline.
 
@@ -530,12 +711,23 @@ def _document(title: str, body: str, refresh: int | None = None) -> str:
         '<meta charset="utf-8">\n'
         f"{reload}"
         f"<title>{title}</title>\n"
+        f"<style>\n{STYLESHEET}</style>\n"
         "</head>\n"
         "<body>\n"
         f"{body}"
         "</body>\n"
         "</html>\n"
     )
+
+
+def _status_hook(status: str) -> str:
+    """Return the attribute the stylesheet colours a run's outcome or state by."""
+    return f' data-status="{html.escape(status)}"'
+
+
+def _result_hook(result: str) -> str:
+    """Return the attribute the stylesheet colours a step's or check's result by."""
+    return f' data-result="{html.escape(result)}"'
 
 
 def _render_latest(latest: LatestRun | None | Unreadable) -> str:
@@ -550,8 +742,8 @@ def _render_latest(latest: LatestRun | None | Unreadable) -> str:
     if not latest.ended:
         return '<p id="latest-run-not-ended">Latest run has not ended yet</p>\n'
     lines = (
-        '<p>Latest run outcome: <strong id="latest-run-outcome">'
-        f"{html.escape(latest.outcome)}</strong></p>\n"
+        '<p>Latest run outcome: <strong id="latest-run-outcome"'
+        f'{_status_hook(latest.outcome)}>{html.escape(latest.outcome)}</strong></p>\n'
     )
     if latest.reason != "":
         lines += (
@@ -636,7 +828,7 @@ def _render_run_row(run: RunSummary, read_at: datetime) -> str:
     return (
         f'<tr id="run-{run.id}">'
         f'<td class="run-id"><a href="/runs/{run.id}">{run.id}</a></td>'
-        f'<td class="run-status">{status}</td>'
+        f'<td class="run-status"{_status_hook(run.status)}>{status}</td>'
         f'<td class="run-request">{html.escape(_first_words(run.request))}</td>'
         f'<td class="run-created">{_format_time(run.created_at)}</td>'
         f'<td class="run-duration">{duration}</td>'
@@ -675,6 +867,11 @@ def _render_check(check: Check) -> str:
     if check.passed:
         return f'<span class="check">{name}</span>'
     return f'<span class="check check-failed">{name} (failed)</span>'
+
+
+def _check_result(check: Check) -> str:
+    """Return ``passed`` or ``failed``."""
+    return "passed" if check.passed else "failed"
 
 
 def _step_result(step: StepSummary) -> str:
@@ -722,13 +919,14 @@ def _render_step_row(run_id: int, step: StepSummary, read_at: datetime) -> str:
         checks = "unreadable"
     else:
         checks = ", ".join(_render_check(check) for check in step.checks)
+    result = _step_result(step)
     return (
         f'<tr id="step-{step.id}">'
         f'<td class="step-name">{_step_link(run_id, step)}</td>'
         f'<td class="step-persona">{html.escape(step.persona)}</td>'
         f'<td class="step-attempt">{step.attempt}</td>'
         f'<td class="step-duration">{_step_duration(step, read_at)}</td>'
-        f'<td class="step-result">{_step_result(step)}</td>'
+        f'<td class="step-result"{_result_hook(result)}>{result}</td>'
         f'<td class="step-checks">{checks}</td>'
         "</tr>\n"
     )
@@ -767,7 +965,8 @@ def _render_run_facts(run: RunDetail) -> str:
         f'<dt>Request</dt><dd id="run-request">{html.escape(summary.request)}</dd>\n'
         f'<dt>Target</dt><dd id="run-target">{html.escape(run.target)}</dd>\n'
         f'<dt>Branch</dt><dd id="run-branch">{html.escape(run.branch) or "none"}</dd>\n'
-        f'<dt>{label}</dt><dd id="run-status">{html.escape(summary.status)}</dd>\n'
+        f'<dt>{label}</dt><dd id="run-status"{_status_hook(summary.status)}>'
+        f"{html.escape(summary.status)}</dd>\n"
     )
     if summary.ended and run.reason != "":
         lines += f'<dt>Reason</dt><dd id="run-reason">{html.escape(run.reason)}</dd>\n'
@@ -841,7 +1040,8 @@ def _render_check_rows(checks: tuple[Check, ...] | Unreadable) -> str:
         "<tbody>\n"
         + "".join(
             f'<tr><td class="check-name">{html.escape(check.name)}</td>'
-            f'<td class="check-result">{"passed" if check.passed else "failed"}</td>'
+            f'<td class="check-result"{_result_hook(_check_result(check))}>'
+            f"{_check_result(check)}</td>"
             f'<td class="check-note"><pre>{html.escape(check.note)}</pre></td></tr>\n'
             for check in checks
         )
@@ -886,7 +1086,8 @@ def _render_step_facts(step: StepDetail, read_at: datetime) -> str:
         f'<dt>Name</dt><dd id="step-name">{html.escape(summary.name)}</dd>\n'
         f'<dt>Persona</dt><dd id="step-persona">{persona}</dd>\n'
         f'<dt>Attempt</dt><dd id="step-attempt">{summary.attempt}</dd>\n'
-        f'<dt>Result</dt><dd id="step-result">{_step_result(summary)}</dd>\n'
+        f'<dt>Result</dt><dd id="step-result"{_result_hook(_step_result(summary))}>'
+        f"{_step_result(summary)}</dd>\n"
         "<dt>Duration</dt>"
         f'<dd id="step-duration">{_step_duration(summary, read_at)}</dd>\n'
         "</dl>\n"
