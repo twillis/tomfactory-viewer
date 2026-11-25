@@ -6,6 +6,7 @@ Four web pages about the factory's runs.
 - The runs page, at `/runs`, lists every run, newest first, and highlights the run that has not ended. See "All runs" below.
 - The run page, at `/runs/<id>`, shows one run, a table of its steps and its latest activity, the run's 20 newest events. An unknown id gives a 404 page. Until the run has ended, the page also says which step the run is on now and reloads itself every 5 seconds. See "One run while it is running" and "Latest activity" below.
 - The step page, at `/runs/<id>/steps/<step id>`, shows one step in full. See "One step" below.
+- The home page also has a board, one card per recent run in a column by stage group, and the run page a pipeline strip, the run's stages left to right. Both are drawn from the stages the factory publishes. See "The board" and "The pipeline strip" below.
 
 ## Start it
 
@@ -27,6 +28,8 @@ python viewer.py --port 9000
 
 Python 3.10 or later. There is nothing to install; the app uses only the standard library.
 
+The board and the pipeline strip also need the factory's code and [uv](https://docs.astral.sh/uv/), which runs it. Without them those two show an "unavailable" line and every other part of every page is as before.
+
 ## Where it reads from
 
 `factory.db` in the directory named by `TOMFACTORY_HOME`. If the variable is unset or empty, it uses `~/.tomfactory`.
@@ -36,6 +39,21 @@ TOMFACTORY_HOME=/path/to/home python viewer.py
 ```
 
 The database is opened read-only (`mode=ro`). The viewer never creates the file or its directory and never writes to the database.
+
+The board and the pipeline strip are not read from the database. The factory decides a run's stages from its own step tables, and the viewer keeps no copy of them, so it asks the factory, running its command line:
+
+```
+uv run --project <factory> python -m factory status --brief --read-only      # the board
+uv run --project <factory> python -m factory show <id> --json --read-only   # one run's strip
+```
+
+`<factory>` is the folder of the factory's code, named by `TOMFACTORY_PATH`; unset or empty, it is the `tomfactory` folder beside this repository's. `TOMFACTORY_HOME` is passed on as it is, so the factory reads the same home as the viewer.
+
+```
+TOMFACTORY_HOME=/path/to/home TOMFACTORY_PATH=/path/to/tomfactory python viewer.py
+```
+
+Both are read-only (the factory's FR-146): the factory opens its database read-only, ends no run whose driver has died and brings no older database up to date; a home it would have to change is refused, and that part of the page is "unavailable". `status --brief` (its FR-147) gives the board only what it needs, without any step's prompt: about 15 KB for the ten most recent runs. A command that cannot be run, fails, takes more than 30 seconds or prints something that is not the published shape makes that part "unavailable".
 
 Every page reads the database afresh on every request, so reloading a page shows the current values. Only the page of a run that has not ended reloads itself, every 5 seconds; the other pages do not refresh themselves.
 
@@ -244,9 +262,9 @@ From top to bottom the page shows:
 | Part | What it shows |
 | --- | --- |
 | Name, Persona, Attempt, Result, Duration | The same facts as the step's row on the run page. Persona is `none` when the step has no persona. Result is `passed`, `failed` or `not finished`. Duration is followed by "so far" while the step is unfinished. |
-| Asked | `steps.asked`, the full text, with its line breaks kept. |
-| Produced | One entry per key of the `steps.produced` object, in stored order. A value that is text is shown as it is; any other value (a list, a number, an object) is shown as indented JSON. |
-| Checks | One row per check in `steps.checks`, in the order the checks ran: name, `passed` or `failed`, and the check's note with its line breaks kept. The note cell is empty when the check has no note. |
+| Asked | `steps.asked`, the prompt, rendered as Markdown and, when long, folded by section (see "Long texts" below). |
+| Produced | One entry per key of the `steps.produced` object, in stored order. Text is rendered as Markdown, except `output` (a program's raw output), which is shown as it is; a list of texts is a bulleted list, each item Markdown; any other value (an empty list, a number, an object) is shown as indented JSON. |
+| Checks | One row per check in `steps.checks`, in the order the checks ran: name, `passed` or `failed`, and the check's note as it is, with its line breaks kept. The note cell is empty when the check has no note. |
 | Events | One row per row of `events` for this step, lowest `id` first: time (UTC, as `2026-11-18 21:04:05 UTC`), kind and summary. |
 
 All stored text is HTML-escaped.
@@ -299,9 +317,46 @@ Things to know:
 - **A check's note that is not text** (missing, `null`, a number) is shown as empty; it does not make the checks unreadable.
 - The step and its events are read on one read-only connection, inside one read transaction, so a page shows one moment.
 
+### Long texts
+
+The factory's prompts, plans, requests and agents' replies are Markdown, and are shown rendered: headings, paragraphs, lists (nested), **bold** and *emphasis*, `inline code`, fenced code blocks, tables, block quotes, rules and links. Raw output (a produced `output`, a check's note, a value shown as JSON) stays monospace.
+
+- **Everything stays escaped.** The texts hold agents' output, so no HTML in them reaches the page: `<script>` shows as the text `<script>`. A link keeps its target only if it is `http://`, `https://` or relative (`/runs/7`, `../x`, `#a`); any other link (`javascript:`, `data:`, `//host`, a target with a space, a tab or a backslash) is shown as the text it was.
+- **A long text folds by section.** A Markdown text of 2 KB or more (`LONG_TEXT_BYTES`) with headings shows its outline: each section is closed, its summary the heading and the section's size, such as "Design · 11 KB". Click a summary to open it. What comes before the first heading stays open. A section starts at a heading of level one or two; deeper headings fold inside it, one level deep. Prompts embed whole documents (the constitution, the ideals, a plan) whose headings start again at level one, so they show as sections of their own in the outline rather than swallowing the prompt's later sections. A shorter text, or one without headings, is not folded.
+- **A long log folds behind its last non-blank line** (where a test runner prints its summary), its size and its line count, when it is 2 KB or more or has more than 20 lines (`LONG_LOG_LINES`). It scrolls in its box once opened.
+- **Reading mode.** Each long text has a "⤢ read" link above it. It shows that text alone over the whole page, at a reading width, with every section open; "✕ close" (or the browser's Back button) returns to where the text was. It is CSS only (the `:target` rule): the link's address names the block, such as `/runs/98/steps/1302#step-asked`, and can be shared or bookmarked. The blocks are `#step-asked`, `#produced-<key>` (such as `#produced-plan`), `#check-<n>-note`, and on a run's page `#run-request`. Opening every section in reading mode needs a browser with `::details-content` (Chrome 131, Firefox 143, Safari 18.4 or later); an older one shows the outline, and each section opens on a click.
+
 ### To see it
 
 With a factory database in place, start the viewer, open <http://127.0.0.1:8000/runs>, go to the page of a run (`/runs/<id>`) and follow a step's name. To see the not-found page, open a step id that does not exist, such as <http://127.0.0.1:8000/runs/1/steps/999999>.
+
+## The board
+
+On the home page, under the run that has not ended, a board shows the factory's recent runs (the ten `factory status` gives), one card per run, in five columns:
+
+- **Planning**, **Building** and **Reviewing**: a run that is working, in the group of the stage it is at.
+- **Waiting on you**: a run waiting for you, whether for your answers, your agreement, your approval or the answer to a step's question. It is marked out in the attention colour.
+- **Done**: a run that has ended, the newest five; when there are more, it links to every run ("All runs").
+
+Each card shows the run's number (linked to its page), its outcome or state as on `/runs` (a colour, a symbol and the word), what it is at ("at build", "waits for your approval") and the first 10 words of its request. A column with no runs says "Nothing here". If the factory's status command could not be read, the board is one line:
+
+> Board unavailable: could not run the factory's status command
+
+The home page does not refresh itself, so reload it to see a run move.
+
+## The pipeline strip
+
+On a run's page, under the facts about the run, the strip shows its stages left to right, in their groups (Planning, Waiting on you, Building, Reviewing). Each stage shows its name, who does it (a persona, `code`, or `you` for your waits, shown as "your answers", "your agreement", "your approval") and its state, as a symbol and a word:
+
+- ✓ **done**, and "done, 2 tries" where it was sent back and done again
+- ● **current**: the step it is on, or the wait it waits at
+- ○ **to come**
+- ✗ **failed**: where an ended run stopped short, or advice that failed and was carried past
+- – **skipped**: what an ended run never reached, or a dialogue's answers when nothing was asked
+
+The stages differ by kind of run (a planning dialogue, a plain plan, spec kit, a tidy, a spike); the factory gives each run its own. A run in a dialogue's second round shows the speakers before the current one done, and the rest, your answers among them, to come again. A run the factory publishes no stages for (its codebase can no longer be read, or it ran before its table changed) says "No stages published for this run"; one whose stages could not be read says "Pipeline unavailable: could not run the factory's show command". While the run has not ended the page reloads every 5 seconds, so the strip moves with it.
+
+The strip is read separately from the rest of the page, so the two may be a moment apart.
 
 ## Limits
 

@@ -7,11 +7,13 @@ import importlib
 import json
 import re
 import sqlite3
+import subprocess
 import sys
 import threading
 import urllib.error
 import urllib.request
 from datetime import datetime, timedelta, timezone
+from html.parser import HTMLParser
 from pathlib import Path
 
 import pytest
@@ -561,7 +563,7 @@ def run_facts(
     )
     return (
         '<dl id="run">\n'
-        f'<dt>Request</dt><dd id="run-request">{request}</dd>\n'
+        f'<dt>Request</dt><dd id="run-request" class="markdown"><p>{request}</p>\n</dd>\n'
         f'<dt>Target</dt><dd id="run-target">{target}</dd>\n'
         f'<dt>Branch</dt><dd id="run-branch">{branch}</dd>\n'
         f'<dt>{label}</dt><dd id="run-status" data-status="{status}">{status}</dd>\n'
@@ -601,12 +603,12 @@ FAILED_STEP_ROW = step_row(
 NO_PRODUCED_LINE = '<p id="no-produced">Nothing produced</p>\n'
 NO_CHECKS_LINE = '<p id="no-checks">No checks recorded</p>\n'
 NO_EVENTS_LINE = '<p id="no-events">No events recorded</p>\n'
-# The three blocks of the step page for ``full_step``: produced keys in stored order
-# with a value that is not text as indented JSON, checks and events in the order given.
+# The three blocks of the step page for ``full_step``: produced keys in stored order,
+# text as Markdown and a list of texts as a list, checks and events in the order given.
 FULL_BLOCKS = {
     "produced": '<dl id="step-produced">\n'
-    "<dt>summary</dt><dd><pre>added greet</pre></dd>\n"
-    "<dt>files</dt><dd><pre>[\n  &quot;café.py&quot;\n]</pre></dd>\n"
+    '<dt>summary</dt><dd class="markdown"><p>added greet</p>\n</dd>\n'
+    '<dt>files</dt><dd class="markdown"><ul>\n<li>café.py</li>\n</ul>\n</dd>\n'
     "</dl>\n",
     "checks": '<table id="checks">\n<thead>\n'
     "<tr><th>Name</th><th>Result</th><th>Note</th></tr>\n</thead>\n<tbody>\n"
@@ -645,7 +647,7 @@ def step_body(
         f'<dt>Attempt</dt><dd id="step-attempt">{attempt}</dd>\n'
         f'<dt>Result</dt><dd id="step-result" data-result="{result}">{result}</dd>\n'
         f'<dt>Duration</dt><dd id="step-duration">{duration}</dd>\n'
-        f'</dl>\n<h2>Asked</h2>\n<pre id="step-asked">{asked}</pre>\n'
+        f'</dl>\n<h2>Asked</h2>\n<div id="step-asked" class="markdown"><p>{asked}</p>\n</div>\n'
         f"<h2>Produced</h2>\n{produced}<h2>Checks</h2>\n{checks}<h2>Events</h2>\n{events}"
     )
 
@@ -664,6 +666,37 @@ def home(tmp_path, monkeypatch):
     """Point ``TOMFACTORY_HOME`` at an empty temporary directory."""
     monkeypatch.setenv("TOMFACTORY_HOME", str(tmp_path))
     return tmp_path
+
+
+class FakeFactory:
+    """Stands in for the factory's command line, which the viewer runs for stages.
+
+    ``replies`` maps the arguments after ``-m factory`` to ``(exit code, printed)``, or
+    to an exception to raise. A command with no reply is not found, as when the
+    factory is not installed. ``calls`` holds each command and its keyword arguments.
+    """
+
+    def __init__(self):
+        self.replies = {}
+        self.calls = []
+
+    def __call__(self, command, **kwargs):
+        self.calls.append((command, kwargs))
+        reply = self.replies.get(tuple(command[command.index("factory") + 1 :]))
+        if reply is None:
+            raise FileNotFoundError(command[0])
+        if isinstance(reply, BaseException):
+            raise reply
+        code, printed = reply
+        return subprocess.CompletedProcess(command, code, printed, "")
+
+
+@pytest.fixture(autouse=True)
+def factory(monkeypatch):
+    """No test runs the real factory: its command is a ``FakeFactory``, not found by default."""
+    fake = FakeFactory()
+    monkeypatch.setattr(subprocess, "run", fake)
+    return fake
 
 
 @pytest.fixture
@@ -792,6 +825,8 @@ def test_unreadable_is_not_none_and_not_equal_to_a_count_or_a_run(viewer):
         ("StepSummary", "id name persona attempt started_at ended_at passed checks"),
         ("RunDetail", "summary target branch reason attempt_limit"),
         ("RunPageData", "run_id run steps events read_at"),
+        ("Stage", "name by group state tries"),
+        ("Card", "id state outcome request stages"),
     ],
 )
 def test_hand_off_type_has_its_fields_in_order(viewer, name, fields):
@@ -1214,7 +1249,8 @@ RENDERS_WITHOUT_THE_DATABASE = [
     ),
     pytest.param(
         lambda v: render_step(v, step_detail(v, asked="given by the caller")), True,
-        '<pre id="step-asked">given by the caller</pre>\n', id="step",
+        '<div id="step-asked" class="markdown"><p>given by the caller</p>\n</div>\n',
+        id="step",
     ),
 ]  # fmt: skip
 
@@ -2264,12 +2300,16 @@ def test_render_step_page_escapes_every_stored_text_at_once(viewer):
 
 # Each page: its path, and the page the two lower layers give for it.
 PAGES = [
-    pytest.param("/", lambda v: v.render_page(v.read_page_data()), id="home"),
+    pytest.param(
+        "/", lambda v: v.render_page(v.read_page_data(), v.read_board()), id="home"
+    ),
     pytest.param(
         "/runs", lambda v: v.render_runs_page(v.read_runs_page_data()), id="runs"
     ),
     pytest.param(
-        "/runs/7", lambda v: v.render_run_page(v.read_run_page_data(7)), id="run"
+        "/runs/7",
+        lambda v: v.render_run_page(v.read_run_page_data(7), v.read_stages(7)),
+        id="run",
     ),
     pytest.param(
         "/runs/7/steps/1", lambda v: v.render_step_page(v.read_step_page_data(7, 1)),
@@ -2348,7 +2388,7 @@ def test_get_home_shows_the_open_run_first_and_get_runs_marks_it(viewer, home, p
     assert home_page.count(open_run_line()) == 1
     assert home_page.index(open_run_line()) < home_page.index(RUNS_LINK_LINE)
     assert NOT_ENDED_LINE in home_page
-    assert home_page == viewer.render_page(viewer.read_page_data())
+    assert home_page == viewer.render_page(viewer.read_page_data(), viewer.read_board())
 
     assert fetch(port, "/runs")[2].decode("utf-8").count("<mark>working</mark>") == 1
 
@@ -2428,7 +2468,7 @@ def test_the_runs_link_on_the_home_page_leads_on_to_the_page_of_a_run(home, port
     status, _, run_body = fetch(port, run_link.group(1))
     assert status == 200
     assert (
-        '<dd id="run-request">reached from the home page</dd>'
+        '<dd id="run-request" class="markdown"><p>reached from the home page</p>\n</dd>'
         in run_body.decode("utf-8")
     )
     step_link = re.search(
@@ -2504,3 +2544,744 @@ def test_viewer_imports_only_the_standard_library(viewer):
     assert imported <= set(sys.stdlib_module_names), (
         f"non-stdlib imports: {sorted(imported - set(sys.stdlib_module_names))}"
     )
+
+
+# ------------------------- stages: the factory's published pipeline, the strip and the board
+
+# A stage as the factory publishes it (``factory show --json``, FR-145).
+def published(name, by="code", group="building", state="done", tries=1):
+    return {"name": name, "by": by, "group": group, "state": state, "tries": tries}
+
+
+WAITING_FOR_APPROVAL = [
+    published("plan", "planner", "planning"),
+    published("approval", "operator", "waiting", "current", 0),
+    published("baseline", state="to-come", tries=0),
+]
+
+
+def shown(factory, run_id=7, stages=WAITING_FOR_APPROVAL, code=0):
+    """Have the fake factory's ``show <run_id> --json --read-only`` print a run with these stages."""
+    view = {"run": {"id": run_id}, "plans": [], "steps": [], "stages": stages}
+    factory.replies[("show", str(run_id), "--json", "--read-only")] = (code, json.dumps(view))
+
+
+# What the viewer asks of the factory: one run's stages, and the board's runs, read-only.
+SHOW_7 = ("show", "7", "--json", "--read-only")
+BRIEF = ("status", "--brief", "--read-only")
+
+
+def status_view(run_id, state="working", outcome=None, request=RUN_REQUEST, stages=()):
+    """One run as the factory's ``status --brief`` prints it."""
+    return {"id": run_id, "state": state, "outcome": outcome, "request_words": request,
+            "current_step": "plan", "stages": list(stages)}  # fmt: skip
+
+
+def statuses(factory, *views):
+    factory.replies[BRIEF] = (0, json.dumps(list(views)))
+
+
+def stages_of(viewer, stages):
+    """Hand-built ``Stage`` tuples from stages as the factory publishes them."""
+    return tuple(viewer.Stage(**stage) for stage in stages)
+
+
+def at_stage(name, group, by="code"):
+    """A run's stages with ``name`` current, as the board reads them."""
+    return [published("plan", "planner", "planning"), published(name, by, group, "current")]
+
+
+def test_factory_path_is_tomfactory_path_read_from_the_environment_now(
+    viewer, tmp_path, monkeypatch
+):
+    monkeypatch.setenv("TOMFACTORY_PATH", str(tmp_path / "first"))
+    assert viewer.factory_path() == tmp_path / "first"
+    monkeypatch.setenv("TOMFACTORY_PATH", str(tmp_path / "second"))
+    assert viewer.factory_path() == tmp_path / "second"
+
+
+@pytest.mark.parametrize("value", [None, ""], ids=["unset", "empty"])
+def test_factory_path_defaults_to_the_tomfactory_folder_beside_the_viewer_when_it_is(
+    viewer, monkeypatch, value
+):
+    if value is None:
+        monkeypatch.delenv("TOMFACTORY_PATH", raising=False)
+    else:
+        monkeypatch.setenv("TOMFACTORY_PATH", value)
+    beside = Path(viewer.__file__).resolve().parent.parent / "tomfactory"
+    assert viewer.factory_path() == beside
+
+
+def test_read_stages_runs_the_factorys_show_command_and_reads_the_stages_it_publishes(
+    viewer, home, factory, tmp_path, monkeypatch
+):
+    monkeypatch.setenv("TOMFACTORY_PATH", str(tmp_path / "factory"))
+    shown(factory, stages=[*WAITING_FOR_APPROVAL[:2], published("build", tries=2)])
+
+    stages = viewer.read_stages(7)
+
+    assert stages == (
+        viewer.Stage("plan", "planner", "planning", "done", 1),
+        viewer.Stage("approval", "operator", "waiting", "current", 0),
+        viewer.Stage("build", "code", "building", "done", 2),
+    )
+    [(command, kwargs)] = factory.calls
+    assert command == [
+        "uv", "run", "--project", str(tmp_path / "factory"),
+        "python", "-m", "factory", "show", "7", "--json", "--read-only",
+    ]  # fmt: skip
+    assert kwargs["timeout"] == viewer.FACTORY_TIMEOUT
+    assert kwargs["capture_output"] and kwargs["text"]
+    assert "env" not in kwargs  # TOMFACTORY_HOME is passed on as it is
+
+
+# Ways for what the factory's show command gives to be unreadable.
+UNREADABLE_SHOWS = {
+    "command_not_found": None,
+    "command_timed_out": subprocess.TimeoutExpired(["uv"], 30),
+    "command_failed": (1, json.dumps({"stages": WAITING_FOR_APPROVAL})),
+    "printed_not_json": (0, "there is no run 7"),
+    "printed_a_list": (0, json.dumps([WAITING_FOR_APPROVAL])),
+    "stages_missing": (0, json.dumps({"run": {"id": 7}})),
+    "stages_not_a_list": (0, json.dumps({"stages": "plan"})),
+    "a_stage_not_an_object": (0, json.dumps({"stages": ["plan"]})),
+    "a_stage_without_its_state": (
+        0, json.dumps({"stages": [{**published("plan"), "state": None}]})
+    ),
+    "tries_as_text": (0, json.dumps({"stages": [published("plan", tries="1")]})),
+    "tries_as_true": (0, json.dumps({"stages": [published("plan", tries=True)]})),
+}  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    "reply", list(UNREADABLE_SHOWS.values()), ids=list(UNREADABLE_SHOWS)
+)
+def test_read_stages_is_unreadable_when(viewer, home, factory, reply):
+    if reply is not None:
+        factory.replies[SHOW_7] = reply
+    assert viewer.read_stages(7) is viewer.UNREADABLE
+
+
+def test_read_stages_gives_an_empty_tuple_for_a_run_the_factory_publishes_no_stages_for(
+    viewer, home, factory
+):
+    shown(factory, stages=[])
+    assert viewer.read_stages(7) == ()
+
+
+def test_read_board_reads_every_run_the_factorys_status_command_gives_in_its_order(
+    viewer, home, factory
+):
+    statuses(
+        factory,
+        status_view(9, "awaiting_approval", stages=WAITING_FOR_APPROVAL),
+        status_view(8, "ended", "accepted", "done ✓"),
+    )
+    board = viewer.read_board()
+    assert board == (
+        viewer.Card(
+            9, "awaiting_approval", "", RUN_REQUEST, stages_of(viewer, WAITING_FOR_APPROVAL)
+        ),
+        viewer.Card(8, "ended", "accepted", "done ✓", ()),
+    )
+    assert [command[-3:] for command, _ in factory.calls] == [list(BRIEF)]
+
+
+@pytest.mark.parametrize(
+    "views",
+    [
+        None,
+        {"id": 9},
+        [{**status_view(9), "id": "9"}],
+        [{**status_view(9), "stages": "plan"}],
+        [{k: v for k, v in status_view(9).items() if k != "request_words"}],
+        [{**status_view(9), "outcome": 3}],
+        ["9"],
+    ],
+    ids=["command_not_found", "printed_an_object", "id_as_text", "stages_not_a_list",
+         "request_missing", "outcome_not_text", "a_run_not_an_object"],
+)  # fmt: skip
+def test_read_board_is_unreadable_when(viewer, home, factory, views):
+    if views is not None:
+        factory.replies[BRIEF] = (0, json.dumps(views))
+    assert viewer.read_board() is viewer.UNREADABLE
+
+
+@pytest.mark.parametrize(
+    "state, outcome, stages, column",
+    [
+        ("planning", "", at_stage("dialogue_planner", "planning", "planner"), "planning"),
+        ("awaiting_approval", "", WAITING_FOR_APPROVAL, "waiting"),
+        ("awaiting_approval", "", at_stage("build", "building", "code_writer"), "waiting"),
+        ("working", "", at_stage("build", "building", "code_writer"), "building"),
+        ("working", "", at_stage("document", "reviewing", "documenter"), "reviewing"),
+        ("ended", "rejected", at_stage("review", "reviewing", "reviewer"), "done"),
+        ("planning", "", [], "planning"),
+        ("working", "", [], "building"),
+    ],
+    ids=["planning", "waiting_for_approval", "a_question_for_you", "building",
+         "reviewing", "ended", "planning_with_no_stages", "working_with_no_stages"],
+)  # fmt: skip
+def test_a_card_is_in_the_column_of(viewer, state, outcome, stages, column):
+    card = viewer.Card(9, state, outcome, RUN_REQUEST, stages_of(viewer, stages))
+    assert card.column == column
+
+
+# ---------------------------------------------------------- the strip, on a run's page
+
+
+def stage_item(name, by, stage, words):
+    return (
+        f'<li class="stage" data-stage="{stage}"><span class="stage-name">{name}</span> '
+        f'<span class="stage-by">{by}</span> <span class="stage-state">{words}</span></li>\n'
+    )
+
+
+def group_item(group, label, *items):
+    return (
+        f'<li class="stage-group" data-group="{group}">'
+        f'<span class="stage-group-name">{label}</span><ol>\n' + "".join(items) + "</ol></li>\n"
+    )
+
+
+PIPELINE_HEADING = "<h2>Pipeline</h2>\n"
+WAITING_FOR_APPROVAL_STRIP = (
+    PIPELINE_HEADING
+    + '<ol id="pipeline">\n'
+    + group_item("planning", "Planning", stage_item("plan", "planner", "done", "done"))
+    + group_item(
+        "waiting", "Waiting on you",
+        stage_item("your approval", "you", "current", "current"),
+    )
+    + group_item(
+        "building", "Building", stage_item("baseline", "code", "to-come", "to come")
+    )
+    + "</ol>\n"
+)  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    "stages, strip",
+    [
+        pytest.param(WAITING_FOR_APPROVAL, WAITING_FOR_APPROVAL_STRIP, id="a_run_waiting_for_you"),
+        pytest.param(
+            [published("test", tries=2), published("review", "reviewer", "reviewing", "failed"),
+             published("finish", group="reviewing", state="skipped", tries=0)],
+            PIPELINE_HEADING + '<ol id="pipeline">\n'
+            + group_item("building", "Building", stage_item("test", "code", "done", "done, 2 tries"))
+            + group_item(
+                "reviewing", "Reviewing", stage_item("review", "reviewer", "failed", "failed"),
+                stage_item("finish", "code", "skipped", "skipped"),
+            )
+            + "</ol>\n",
+            id="sent_back_failed_and_skipped",
+        ),
+        pytest.param(
+            [published(NASTY_NAME, NASTY_NAME, NASTY_NAME, NASTY_NAME)],
+            PIPELINE_HEADING + '<ol id="pipeline">\n'
+            + group_item(
+                html.escape(NASTY_NAME), html.escape(NASTY_NAME),
+                stage_item(*[html.escape(NASTY_NAME)] * 4),
+            )
+            + "</ol>\n",
+            id="markup_in_what_the_factory_published_escaped",
+        ),
+        pytest.param(
+            [], PIPELINE_HEADING + '<p id="no-pipeline">No stages published for this run</p>\n',
+            id="no_stages",
+        ),
+    ],
+)  # fmt: skip
+def test_render_run_page_draws_the_pipeline_under_the_run_facts_for(
+    viewer, stages, strip
+):
+    data = viewer.RunPageData(7, run_detail(viewer), (), (), ENDED_DT)
+    page = viewer.render_run_page(data, stages_of(viewer, stages))
+    body = run_facts() + strip + NO_STEPS_LINE + NO_ACTIVITY
+    assert page == document("Run 7 - tomfactory viewer", "Run 7", body)
+
+
+def test_render_run_page_says_when_the_pipeline_could_not_be_read(viewer):
+    data = viewer.RunPageData(7, run_detail(viewer), (), (), ENDED_DT)
+    page = viewer.render_run_page(data, viewer.UNREADABLE)
+    assert (
+        run_facts() + PIPELINE_HEADING
+        + '<p id="pipeline-unavailable">Pipeline unavailable: '
+        "could not run the factory's show command</p>\n"
+    ) in page  # fmt: skip
+
+
+def test_render_run_page_puts_the_pipeline_before_the_current_step_of_a_live_run(viewer):
+    run = run_detail(viewer, **NOT_ENDED)
+    data = viewer.RunPageData(7, run, (), (), ENDED_DT)
+    page = viewer.render_run_page(data, stages_of(viewer, WAITING_FOR_APPROVAL))
+    assert page.index(WAITING_FOR_APPROVAL_STRIP) < page.index(NO_CURRENT_STEP_LINE)
+    assert page.count(REFRESH_LINE) == 1
+
+
+# ----------------------------------------------------------- the board, on the home page
+
+
+def card_item(run_id, status, stage="", request=RUN_REQUEST):
+    stage_line = f' <span class="card-stage">{stage}</span>' if stage else ""
+    return (
+        f'<li class="card" id="card-{run_id}"><a href="/runs/{run_id}">Run {run_id}</a> '
+        f'<span class="card-status" data-status="{status}">{status}</span>{stage_line} '
+        f'<span class="card-request">{request}</span></li>\n'
+    )
+
+
+def column(key, label, *cards, more=""):
+    listing = (
+        '<ol class="cards">\n' + "".join(cards) + "</ol>\n"
+        if cards
+        else '<p class="no-cards">Nothing here</p>\n'
+    )
+    return (
+        f'<section class="board-column" id="column-{key}">\n'
+        f'<h3>{label} <span class="column-count">{len(cards)}</span></h3>\n'
+        f"{listing}{more}</section>\n"
+    )
+
+
+def board(planning="", waiting=(), building=(), reviewing=(), done=(), more=""):
+    return (
+        "<h2>Board</h2>\n"
+        '<div id="board">\n'
+        + column("planning", "Planning", *planning)
+        + column("waiting", "Waiting on you", *waiting)
+        + column("building", "Building", *building)
+        + column("reviewing", "Reviewing", *reviewing)
+        + column("done", "Done", *done, more=more)
+        + "</div>\n"
+    )
+
+
+def card(viewer, run_id, state="working", outcome="", request=RUN_REQUEST, stages=()):
+    return viewer.Card(run_id, state, outcome, request, stages_of(viewer, stages))
+
+
+def test_render_page_draws_the_board_under_the_open_run_one_card_per_run_in_its_column(
+    viewer,
+):
+    cards = (
+        card(viewer, 12, "awaiting_approval", stages=WAITING_FOR_APPROVAL),
+        card(viewer, 11, "ended", "accepted"),
+        card(viewer, 10, "ended", "needs-me", LONG_REQUEST,
+             at_stage("test", "building")),
+    )  # fmt: skip
+    page = viewer.render_page(viewer.PageData(3, None, None), cards)
+    expected = board(
+        waiting=[card_item(12, "awaiting_approval", "waits for your approval")],
+        done=[card_item(11, "accepted"), card_item(10, "needs-me", "", TEN_WORDS + "…")],
+    )
+    assert page == document(
+        "tomfactory viewer", "Hello from the factory", expected + RUNS_LINK_LINE + COUNT_3
+    )
+
+
+@pytest.mark.parametrize(
+    "stages, phrase",
+    [
+        (at_stage("build", "building", "code_writer"), "at build"),
+        (at_stage(NASTY_NAME, "building"), f"at {html.escape(NASTY_NAME)}"),
+        ([], ""),
+    ],
+    ids=["the_step_it_is_at", "markup_in_the_step_name_escaped", "nothing_with_no_stages"],
+)
+def test_a_working_card_says(viewer, stages, phrase):
+    page = viewer.render_page(viewer.PageData(3, None, None), (card(viewer, 9, stages=stages),))
+    assert board(building=[card_item(9, "working", phrase)]) in page
+
+
+def test_the_done_column_shows_only_the_newest_runs_and_links_to_all_runs(viewer):
+    ended = [card(viewer, n, "ended", "accepted") for n in range(20, 10, -1)]
+    page = viewer.render_page(viewer.PageData(3, None, None), tuple(ended))
+    newest = [card_item(n, "accepted") for n in range(20, 20 - viewer.DONE_SHOWN, -1)]
+    more = '<p class="more-cards"><a href="/runs">All runs</a></p>\n'
+    assert board(done=newest, more=more) in page
+
+
+def test_render_page_says_when_the_board_could_not_be_read(viewer):
+    page = viewer.render_page(viewer.PageData(3, None, None), viewer.UNREADABLE)
+    assert (
+        "<h2>Board</h2>\n"
+        '<p id="board-unavailable">Board unavailable: '
+        "could not run the factory's status command</p>\n" + RUNS_LINK_LINE
+    ) in page
+
+
+# ------------------------------------------------------ the strip and the board, served
+
+
+def test_get_home_draws_the_board_and_a_runs_page_its_pipeline_from_the_factory(
+    viewer, home, port, factory
+):
+    make_run_db(home, runs=[{"run_id": 7}], steps=[{}])
+    statuses(factory, status_view(7, "awaiting_approval", stages=WAITING_FOR_APPROVAL))
+    shown(factory)
+
+    home_page = fetch(port)[2].decode("utf-8")
+    run_page = fetch(port, "/runs/7")[2].decode("utf-8")
+
+    assert card_item(7, "awaiting_approval", "waits for your approval") in home_page
+    assert WAITING_FOR_APPROVAL_STRIP in run_page
+    assert "<script" not in home_page + run_page
+
+
+def test_get_run_page_does_not_run_the_factory_for_a_run_that_is_not_there(
+    viewer, home, port, factory
+):
+    make_run_db(home, runs=[{"run_id": 7}])
+    assert fetch(port, "/runs/99")[0] == 404
+    assert factory.calls == []
+
+
+# ------------------------------------------------------- long texts: Markdown, folds, logs
+
+# Markdown as the factory's prompts, plans and replies use it, and the HTML each gives.
+MARKDOWN = [
+    pytest.param("one line", "<p>one line</p>\n", id="paragraph"),
+    pytest.param(
+        "wrapped\nlines\n\nnext", "<p>wrapped\nlines</p>\n<p>next</p>\n",
+        id="paragraphs_split_by_a_blank_line",
+    ),
+    pytest.param("# Top", "<h3>Top</h3>\n", id="heading_one_below_the_page_h2"),
+    pytest.param("### Deep ###", "<h5>Deep</h5>\n", id="heading_closing_marks_dropped"),
+    pytest.param("####### seven", "<p>####### seven</p>\n", id="seven_marks_no_heading"),
+    pytest.param(
+        "**bold**, *em*, _em_", "<p><strong>bold</strong>, <em>em</em>, <em>em</em></p>\n",
+        id="emphasis",
+    ),
+    pytest.param(
+        "snake_case_name and a * b * c",
+        "<p>snake_case_name and a * b * c</p>\n", id="no_emphasis_inside_words_or_spaced",
+    ),
+    pytest.param(
+        "**`table.py`.** then", "<p><strong><code>table.py</code>.</strong> then</p>\n",
+        id="emphasis_around_code",
+    ),
+    pytest.param(
+        "a `<b>*x*</b>` b", "<p>a <code>&lt;b&gt;*x*&lt;/b&gt;</code> b</p>\n",
+        id="code_span_escaped_and_not_emphasised",
+    ),
+    pytest.param("``a ` b``", "<p><code>a ` b</code></p>\n", id="code_span_double_ticks"),
+    pytest.param(
+        "see [the docs](https://example.org/a?b=1&c=2)",
+        '<p>see <a href="https://example.org/a?b=1&amp;c=2">the docs</a></p>\n',
+        id="https_link",
+    ),
+    pytest.param(
+        "[run 7](/runs/7) [up](../x) [here](#a)",
+        '<p><a href="/runs/7">run 7</a> <a href="../x">up</a> <a href="#a">here</a></p>\n',
+        id="relative_links",
+    ),
+    pytest.param(
+        "- one\n- **two**\n  wrapped\n- three",
+        "<ul>\n<li>one</li>\n<li><strong>two</strong>\nwrapped</li>\n<li>three</li>\n</ul>\n",
+        id="bullet_list",
+    ),
+    pytest.param(
+        "- outer\n  - inner\n- next",
+        "<ul>\n<li><p>outer</p>\n<ul>\n<li>inner</li>\n</ul>\n</li>\n<li>next</li>\n</ul>\n",
+        id="nested_list",
+    ),
+    pytest.param(
+        "3. three\n4. four", '<ol start="3">\n<li>three</li>\n<li>four</li>\n</ol>\n',
+        id="ordered_list_keeps_its_start",
+    ),
+    pytest.param(
+        "Lead:\n- item", "<p>Lead:</p>\n<ul>\n<li>item</li>\n</ul>\n",
+        id="a_list_ends_a_paragraph",
+    ),
+    pytest.param(
+        "- a\n\n  ```py\n  x = 1\n  ```",
+        '<ul>\n<li><p>a</p>\n<pre class="code"><code>x = 1\n</code></pre>\n</li>\n</ul>\n',
+        id="fence_inside_a_list_item",
+    ),
+    pytest.param(
+        "```text\n# not a heading\n<b>&\n```",
+        '<pre class="code"><code># not a heading\n&lt;b&gt;&amp;\n</code></pre>\n',
+        id="fence_kept_verbatim_and_escaped",
+    ),
+    pytest.param(
+        "~~~\nopen to the end", '<pre class="code"><code>open to the end\n</code></pre>\n',
+        id="unclosed_fence_runs_to_the_end",
+    ),
+    pytest.param(
+        "| A | `b|c` |\n|---|:-:|\n| 1 | **2** |\n| 3 |",
+        '<table class="md-table">\n<thead>\n<tr><th>A</th><th><code>b|c</code></th></tr>\n'
+        "</thead>\n<tbody>\n<tr><td>1</td><td><strong>2</strong></td></tr>\n"
+        "<tr><td>3</td><td></td></tr>\n</tbody>\n</table>\n",
+        id="table",
+    ),
+    pytest.param(
+        "> quoted\n> *more*", "<blockquote>\n<p>quoted\n<em>more</em></p>\n</blockquote>\n",
+        id="blockquote",
+    ),
+    pytest.param("above\n\n---\n\nbelow", "<p>above</p>\n<hr>\n<p>below</p>\n", id="rule"),
+    pytest.param("", "", id="nothing"),
+]  # fmt: skip
+
+
+@pytest.mark.parametrize("text, expected", MARKDOWN)
+def test_render_markdown_gives(viewer, text, expected):
+    assert viewer.render_markdown(text) == expected
+
+
+# Untrusted text that tries to put its own markup, script or link target on the page.
+INJECTIONS = [
+    pytest.param("<script>alert(1)</script>", id="script_tag"),
+    pytest.param('<img src=x onerror="alert(1)">', id="img_onerror"),
+    pytest.param("<div>\n\n**a**\n\n</div>", id="html_block_around_markdown"),
+    pytest.param("[x](javascript:alert(1))", id="javascript_link"),
+    pytest.param("[x](JaVaScRiPt:alert(1))", id="javascript_link_mixed_case"),
+    pytest.param("[x](java\tscript:alert(1))", id="javascript_link_with_a_tab"),
+    pytest.param("[x](data:text/html;base64,PHNjcmlwdD4=)", id="data_link"),
+    pytest.param("[x](vbscript:msgbox)", id="vbscript_link"),
+    pytest.param("[x](//evil.example)", id="protocol_relative_link"),
+    pytest.param("[x](/\\evil.example)", id="backslash_link"),
+    pytest.param('[x](https://a.example/"onmouseover="alert(1))', id="quote_in_href"),
+    pytest.param("[<b>x</b>](https://a.example)", id="markup_in_link_text"),
+    pytest.param("`</code><script>x</script>`", id="markup_in_code_span"),
+    pytest.param('```"><script>x</script>\ny\n```', id="markup_in_fence_info"),
+    pytest.param("# <script>x</script>", id="markup_in_heading"),
+    pytest.param("| <i>a</i> |\n|---|\n| <img src=x> |", id="markup_in_table"),
+    pytest.param("- <iframe src=x>\n  > <svg onload=x>", id="markup_in_list_and_quote"),
+    pytest.param("a\x00b <u>c</u>", id="nul_byte"),
+]
+
+ALLOWED_TAGS = {
+    "p", "h3", "h4", "h5", "h6", "strong", "em", "code", "pre", "a", "ul", "ol", "li",
+    "table", "thead", "tbody", "tr", "th", "td", "blockquote", "hr", "details",
+    "summary", "span", "div",
+}  # fmt: skip
+ALLOWED_ATTRIBUTES = {"href", "start", "class", "id", "data-level"}
+
+
+class _Markup(HTMLParser):
+    """Collects the tags and attributes of an HTML fragment."""
+
+    def __init__(self):
+        super().__init__()
+        self.tags = []
+
+    def handle_starttag(self, tag, attrs):
+        self.tags.append((tag, dict(attrs)))
+
+
+def markup_of(fragment):
+    """The tags of ``fragment``, each with its attributes as a dict."""
+    parser = _Markup()
+    parser.feed(fragment)
+    parser.close()
+    return parser.tags
+
+
+@pytest.mark.parametrize("render", ["render_markdown", "render_folded_markdown"])
+@pytest.mark.parametrize("text", INJECTIONS)
+def test_markdown_lets_no_markup_or_link_target_of_the_text_through(viewer, render, text):
+    fragment = getattr(viewer, render)(text * 40)  # long enough to fold, when it can
+    for tag, attrs in markup_of(fragment):
+        assert tag in ALLOWED_TAGS
+        assert set(attrs) <= ALLOWED_ATTRIBUTES
+        href = attrs.get("href")
+        assert href is None or re.match(r"(https?://|/[^/\\]|\.\.?/|#)", href), href
+    assert "<script" not in fragment
+    assert "\x00" not in fragment
+
+
+def test_markdown_shows_an_unsafe_link_as_the_text_it_was(viewer):
+    assert viewer.render_markdown("[x](javascript:alert(1))") == (
+        "<p>[x](javascript:alert(1))</p>\n"
+    )
+
+
+def test_markdown_escapes_quotes_and_ampersands_as_the_other_texts_are(viewer):
+    nasty = "<u>&\"'"
+    assert viewer.render_markdown(nasty) == f"<p>{html.escape(nasty)}</p>\n"
+
+
+@pytest.mark.parametrize(
+    "size, words",
+    [(0, "0 B"), (1023, "1023 B"), (1024, "1.0 KB"), (12_700, "12 KB"), (2_200_000, "2148 KB")],
+)
+def test_text_size_in_words(viewer, size, words):
+    assert viewer._size_words(size) == words
+
+
+def section(title, size, body, level=2):
+    """A folded section as the page gives it: closed, its heading and size as summary."""
+    return (
+        f'<details class="fold" data-level="{level}"><summary>'
+        f'<span class="fold-title">{title}</span> <span class="fold-size">· {size}</span>'
+        f"</summary>\n{body}</details>\n"
+    )
+
+
+FILLER = "word " * 500  # 2.5 KB of prose: makes a text long enough to fold
+
+
+def test_a_long_text_folds_into_its_sections_with_the_lead_open(viewer):
+    text = (
+        f"Lead line.\n\n## The ask\n\nShort.\n\n## The plan\n\n{FILLER}\n\n"
+        "### Part one\n\nOne.\n\n# Embedded document\n\nTwo.\n"
+    )
+    plan_size = viewer._size_words(len(f"## The plan\n\n{FILLER}\n\n### Part one\n\nOne.\n\n"))
+    assert viewer.render_folded_markdown(text) == (
+        "<p>Lead line.</p>\n"
+        + section("The ask", "20 B", "<p>Short.</p>\n")
+        + section(
+            "The plan", plan_size,
+            f"<p>{FILLER.strip()}</p>\n" + section("Part one", "20 B", "<p>One.</p>\n", 3),
+        )
+        + section("Embedded document", "26 B", "<p>Two.</p>\n", 1)
+    )  # fmt: skip
+
+
+def test_a_folded_section_size_counts_bytes_not_characters(viewer):
+    text = f"## é\n\n{'é' * 1500}\n"
+    assert '<span class="fold-size">· 2.9 KB</span>' in viewer.render_folded_markdown(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        pytest.param("## The ask\n\nShort.\n\n## The plan\n\nShort too.", id="short"),
+        pytest.param(FILLER * 2, id="long_without_headings"),
+        pytest.param(f"```\n## not a heading\n{FILLER}\n```", id="headings_only_in_a_fence"),
+    ],
+)
+def test_a_text_that_is_short_or_has_no_headings_does_not_fold(viewer, text):
+    assert viewer.render_folded_markdown(text) == viewer.render_markdown(text)
+    assert "<details" not in viewer.render_folded_markdown(text)
+
+
+def test_a_text_whose_headings_are_all_deep_folds_at_its_shallowest(viewer):
+    folded = viewer.render_folded_markdown(f"### A\n\n{FILLER}\n\n#### B\n\nb\n")
+    assert folded.startswith('<details class="fold" data-level="3">')
+    assert '<details class="fold" data-level="4">' in folded
+
+
+def test_a_short_log_is_one_preformatted_block(viewer):
+    assert viewer.render_log("a <b>\nc") == "<pre>a &lt;b&gt;\nc</pre>\n"
+
+
+def test_a_long_log_folds_behind_its_last_line_and_size(viewer):
+    """The last non-blank line is where a test runner prints its summary ("1 failed, 2608 passed")."""
+    log = "x\n" * viewer.LONG_LOG_LINES + "last <line>\n\n"
+    assert viewer.render_log(log) == (
+        '<details class="fold log"><summary><code class="fold-title">last &lt;line&gt;</code>'
+        f' <span class="fold-size">· 53 B, {viewer.LONG_LOG_LINES + 2} lines</span></summary>\n'
+        f"<pre>{html.escape(log)}</pre>\n</details>\n"
+    )
+
+
+def test_a_log_long_in_bytes_but_not_lines_folds_too(viewer):
+    assert viewer.render_log("x" * viewer.LONG_TEXT_BYTES).startswith("<details")
+
+
+# ----------------------------------------------------- long texts on the pages: reading mode
+
+LONG_PROMPT = f"# Task\n\nDo it.\n\n## The ask\n\n{FILLER}\n\n## How to end\n\nEnd.\n"
+
+
+def reading_ids(page):
+    """Every id on the page, and every in-page link target, in page order."""
+    tags = markup_of(page)
+    ids = [attrs["id"] for _, attrs in tags if "id" in attrs]
+    targets = [attrs["href"][1:] for tag, attrs in tags if attrs.get("href", "").startswith("#")]
+    return ids, targets
+
+
+def long_step(viewer):
+    """A step whose prompt, plan, output and check note are all long."""
+    produced = {
+        "plan": LONG_PROMPT,
+        "output": "....F [ 2%]\n" * 40,
+        "notes": ["a *note*", "`code`"],
+        "aligned": "yes",
+    }
+    checks = (viewer.Check("tests", False, "the tests fail:\n" + "E   bad\n" * 40),)
+    return step_detail(viewer, LONG_PROMPT, produced, checks=checks)
+
+
+def test_a_long_prompt_is_a_readable_block_with_a_read_and_a_close_link(viewer):
+    page = render_step(viewer, long_step(viewer))
+    assert (
+        "<h2>Asked</h2>\n"
+        '<p class="read-link" id="step-asked-place"><a href="#step-asked">⤢ read</a></p>\n'
+        '<div id="step-asked" class="markdown readable">\n'
+        '<p class="reading-close"><a href="#step-asked-place">✕ close</a></p>\n'
+        + viewer.render_folded_markdown(LONG_PROMPT)
+        + "</div>\n"
+    ) in page
+
+
+def test_the_step_page_gives_each_long_text_its_own_reading_mode(viewer):
+    page = render_step(viewer, long_step(viewer))
+    ids, targets = reading_ids(page)
+    assert len(ids) == len(set(ids))
+    assert set(targets) <= set(ids)
+    readable = [attrs["id"] for _, attrs in markup_of(page)
+                if "readable" in attrs.get("class", "").split()]  # fmt: skip
+    assert readable == ["step-asked", "produced-plan", "produced-output", "check-1-note"]
+    for block in readable:
+        assert f'<a href="#{block}">⤢ read</a>' in page
+        assert f'<a href="#{block}-place">✕ close</a>' in page
+
+
+def test_the_step_page_renders_produced_text_as_markdown_and_output_as_a_log(viewer):
+    page = render_step(viewer, long_step(viewer))
+    assert '<dt>aligned</dt><dd class="markdown"><p>yes</p>\n</dd>\n' in page
+    assert (
+        '<dt>notes</dt><dd class="markdown"><ul>\n<li>a <em>note</em></li>\n'
+        "<li><code>code</code></li>\n</ul>\n</dd>\n"
+    ) in page
+    output = page[page.index('id="produced-output"') :]
+    assert output.index('<details class="fold log">') < output.index("<pre>....F [ 2%]\n")
+
+
+def test_produced_keys_that_slug_alike_get_ids_of_their_own(viewer):
+    produced = {"a b": LONG_PROMPT, "a-b": LONG_PROMPT, "<>": LONG_PROMPT}
+    page = render_step(viewer, step_detail(viewer, produced=produced))
+    ids, targets = reading_ids(page)
+    assert [i for i in ids if i.startswith("produced-") and not i.endswith("-place")] == [
+        "produced-a-b", "produced-a-b-2", "produced-field",
+    ]  # fmt: skip
+    assert len(ids) == len(set(ids)) and set(targets) <= set(ids)
+
+
+def test_a_short_text_has_no_reading_link(viewer):
+    page = render_step(viewer, step_detail(viewer, "short", {"plan": "short"}))
+    body = page.split("</style>")[1]
+    assert "read-link" not in body and "readable" not in body
+
+
+def test_a_long_request_on_the_run_page_has_a_reading_mode(viewer):
+    page = render_run(viewer, run_detail(viewer, request=LONG_PROMPT))
+    assert (
+        '<dt>Request</dt><dd><p class="read-link" id="run-request-place">'
+        '<a href="#run-request">⤢ read</a></p>\n'
+        '<div id="run-request" class="markdown readable">\n'
+        '<p class="reading-close"><a href="#run-request-place">✕ close</a></p>\n'
+    ) in page
+    ids, targets = reading_ids(page)
+    assert len(ids) == len(set(ids)) and set(targets) <= set(ids)
+
+
+def test_the_stylesheet_opens_every_fold_of_a_text_in_reading_mode(viewer):
+    css = re.sub(r"\s+", " ", viewer.STYLESHEET)
+    assert ".readable:target {" in css
+    assert ".readable:target details::details-content {" in css
+    assert ".readable:target .reading-close { display: block;" in css
+
+
+def test_get_step_page_shows_a_long_prompt_folded_with_its_reading_mode(home, port):
+    make_run_db(home, runs=[{}], steps=[{"asked": LONG_PROMPT}])
+    status, _, body = fetch(port, "/runs/7/steps/1")
+    page = body.decode("utf-8")
+    assert status == 200
+    assert '<span class="fold-title">The ask</span>' in page
+    assert '<a href="#step-asked">⤢ read</a>' in page
+    assert "<script" not in page
