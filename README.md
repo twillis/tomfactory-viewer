@@ -25,7 +25,9 @@ reviewed the architecture, documented and reviewed the result.
   each step went, what the reviewer said, and the commits it made.
 - `docs/backlog.md` is what the factory's architect persona noted for later.
 
-What it does: a home page, a list of every run, a page for one run with its steps, a page
-for one step with its checks and events, and a live view of a run in progress. Python
-standard library only.
+What it does: a home page with a board of the recent runs, a list of every run, a page
+for one run with its pipeline strip and its steps, a page for one step with its checks and
+events (prompts, plans and replies rendered as Markdown, long ones folded by section, with
+a reading mode), and a live view of a run in progress. Python standard library only; the board and
+the strip are drawn from the stages the factory publishes, through its own command line.
 

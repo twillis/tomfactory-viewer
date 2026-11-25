@@ -11,10 +11,18 @@ now and reloads itself every 5 seconds. The step page, at
 ``/runs/<id>/steps/<step id>``, shows one step in full: what it was asked, what
 it produced, its checks and its events. Uses only the Python standard library.
 
+The home page also draws a board, one card per recent run in a column by stage
+group, and the run page a pipeline strip, the run's stages left to right. Both come
+from the stages the factory publishes, through its own command line (``factory
+status --brief --read-only`` and ``factory show <id> --json --read-only``), not
+from the database: the viewer keeps no copy of the factory's step tables, and the
+factory, read-only, changes nothing in its home.
+
 There are three layers: data (``read_*``), presentation (``render_*``) and HTTP
 (``_Handler``). The data layer hands the presentation layer one ``PageData``,
-``RunsPageData``, ``RunPageData`` or ``StepPageData``; the presentation layer
-never reads the database or the clock.
+``RunsPageData``, ``RunPageData`` or ``StepPageData``, and for the board and the
+strip the ``Card``s or ``Stage``s the factory published; the presentation layer
+never reads the database, runs the factory or reads the clock.
 """
 
 import argparse
@@ -23,8 +31,11 @@ import json
 import os
 import re
 import sqlite3
+import subprocess
+from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from enum import Enum
+from itertools import groupby
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import NamedTuple
@@ -514,6 +525,147 @@ def read_step_page_data(run_id: int, step_id: int) -> StepPageData:
     return StepPageData(run_id, step_id, step, events, read_at)
 
 
+def factory_path() -> Path:
+    """Return the folder of the factory's code, read from the environment now.
+
+    ``TOMFACTORY_PATH`` names it; unset or empty, it is the ``tomfactory`` folder
+    beside this repository's folder.
+    """
+    path = os.environ.get("TOMFACTORY_PATH")
+    if not path:
+        return Path(__file__).resolve().parent.parent / "tomfactory"
+    return Path(path)
+
+
+FACTORY_TIMEOUT = 30  # seconds the factory's command may take before it is unreadable
+
+
+def _read_factory(*args: str):
+    """Run the factory's command line with ``args`` and return the JSON it printed.
+
+    The factory finds its home as the viewer finds the database, from
+    ``TOMFACTORY_HOME``, which is passed on as it is. ``UNREADABLE`` if the command
+    could not be run, timed out, failed, or printed something that is not JSON.
+    """
+    command = ["uv", "run", "--project", str(factory_path()), "python", "-m", "factory"]
+    try:
+        done = subprocess.run(
+            [*command, *args], capture_output=True, text=True, timeout=FACTORY_TIMEOUT
+        )
+    except (OSError, subprocess.SubprocessError):
+        return UNREADABLE
+    if done.returncode != 0:
+        return UNREADABLE
+    try:
+        return json.loads(done.stdout)
+    except (ValueError, RecursionError):
+        return UNREADABLE
+
+
+class Stage(NamedTuple):
+    """One stage of a run, as the factory publishes it (its FR-145)."""
+
+    name: str  # a step's name, or an operator's wait: answers, agreement, approval
+    by: str  # the step's persona, "code", or "operator" for a wait
+    group: str  # planning, waiting, building or reviewing
+    state: str  # done, current, to-come, failed or skipped
+    tries: int  # how many times the step ran; 0 for a wait
+
+
+def _parse_stages(value) -> tuple[Stage, ...] | Unreadable:
+    """Return the stages a published ``stages`` list names; UNREADABLE if malformed."""
+    if not isinstance(value, list):
+        return UNREADABLE
+    stages = []
+    for item in value:
+        if not isinstance(item, dict):
+            return UNREADABLE
+        *words, tries = (item.get(field) for field in Stage._fields)
+        if not all(isinstance(word, str) for word in words):
+            return UNREADABLE
+        if not isinstance(tries, int) or isinstance(tries, bool):
+            return UNREADABLE
+        stages.append(Stage(*words, tries))
+    return tuple(stages)
+
+
+def read_stages(run_id: int) -> tuple[Stage, ...] | Unreadable:
+    """Read the stages the factory publishes for one run: ``factory show <id> --json``,
+    read-only, so the factory changes nothing in its home (its FR-146)."""
+    view = _read_factory("show", str(run_id), "--json", "--read-only")
+    if not isinstance(view, dict):
+        return UNREADABLE
+    return _parse_stages(view.get("stages"))
+
+
+class Card(NamedTuple):
+    """What the board knows about one run, and the rules that follow from it."""
+
+    id: int
+    state: str
+    outcome: str  # "" until the run has ended
+    request: str  # its first words, as the factory gives them
+    stages: tuple[Stage, ...]
+
+    @property
+    def ended(self) -> bool:
+        """Whether the run has ended: it has an outcome."""
+        return _ended(self.outcome)
+
+    @property
+    def status(self) -> str:
+        """The outcome once the run has ended, its state until then."""
+        return self.outcome if self.ended else self.state
+
+    @property
+    def current(self) -> Stage | None:
+        """The stage the run is at: the step it is on or the wait it waits at."""
+        return next((stage for stage in self.stages if stage.state == "current"), None)
+
+    @property
+    def column(self) -> str:
+        """The board's column: done once ended; waiting whenever it waits for the
+        operator, a question included; otherwise the group of the stage it is at."""
+        if self.ended:
+            return "done"
+        if self.state == "awaiting_approval":
+            return "waiting"
+        if self.current is not None:
+            return self.current.group
+        return "planning" if self.state == "planning" else "building"
+
+
+def _card(run) -> Card | Unreadable:
+    """Return the card for one run in ``factory status --brief``; UNREADABLE if malformed."""
+    if not isinstance(run, dict):
+        return UNREADABLE
+    fields = ("id", "state", "outcome", "request_words")
+    run_id, state, outcome, request = (run.get(field) for field in fields)
+    if not isinstance(run_id, int) or isinstance(run_id, bool):
+        return UNREADABLE
+    if not isinstance(state, str) or not isinstance(request, str):
+        return UNREADABLE
+    if outcome is not None and not isinstance(outcome, str):
+        return UNREADABLE
+    stages = _parse_stages(run.get("stages"))
+    if stages is UNREADABLE:
+        return UNREADABLE
+    return Card(run_id, state, outcome or "", request, stages)
+
+
+def read_board() -> tuple[Card, ...] | Unreadable:
+    """Read the factory's ten most recent runs, newest first, as a board needs them:
+    ``factory status --brief``, without any step's prompt.
+
+    ``UNREADABLE`` if the command could not be read or any run in it is malformed.
+    """
+    runs = _read_factory("status", "--brief", "--read-only")
+    if not isinstance(runs, list):
+        return UNREADABLE
+    cards = tuple(_card(run) for run in runs)
+    return UNREADABLE if UNREADABLE in cards else cards
+
+
 REFRESH_SECONDS = 5  # how often the page of a run that has not ended reloads itself
 
 
@@ -580,7 +732,7 @@ dl#run, dl#step {
 dl#step { width: fit-content; min-width: min(100%, 28rem); }
 dl#run dt, dl#step dt { color: var(--muted); font-size: var(--fs-sm); }
 dl#run dd, dl#step dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
-#run-request {
+#run-request:not(:target) {
   max-width: 80ch; max-height: 13.5rem; overflow: auto; padding: 0.5rem 0.75rem;
   background: var(--sunken); border: 1px solid var(--rule); border-radius: 4px;
 }
@@ -660,9 +812,7 @@ pre {
   tab-size: 4;
 }
 pre:empty { display: none; }
-#step-asked:empty { display: block; padding: 0; background: none; border: 0; }
 #step-asked:empty::before { content: "(empty)"; color: var(--faint); font-style: italic; }
-#step-asked { max-width: 100ch; max-height: 32rem; }
 dl#step-produced { margin: 0; }
 dl#step-produced dt {
   font-family: var(--mono); font-size: var(--fs-sm); color: var(--muted);
@@ -671,6 +821,110 @@ dl#step-produced dt {
 dl#step-produced dt:first-child { margin-top: 0; }
 dl#step-produced dd { margin: 0; max-width: 100ch; }
 .check-note pre { max-height: 18rem; padding: 0.5rem 0.75rem; font-size: var(--fs-xs); }
+
+/* Markdown: prose at a readable measure, code in its own scrolled box. */
+.markdown { max-width: 100ch; }
+.markdown > :first-child { margin-top: 0; }
+.markdown p, .markdown li, .markdown blockquote { max-width: 80ch; }
+.markdown p { margin: 0.5rem 0; }
+.markdown ul, .markdown ol { margin: 0.4rem 0; padding-left: 1.5rem; max-width: 80ch; }
+.markdown li { margin: 0.2rem 0; }
+.markdown li > p { margin: 0.25rem 0; }
+.markdown h3, .markdown h4, .markdown h5, .markdown h6 {
+  margin: 1.1rem 0 0.4rem; line-height: 1.3; font-weight: 650;
+}
+.markdown h3 { font-size: var(--fs-lg); }
+.markdown h4 { font-size: var(--fs-md); }
+.markdown h5, .markdown h6 { font-size: var(--fs-sm); color: var(--muted); }
+.markdown code {
+  padding: 0.05em 0.3em; background: var(--sunken); border: 1px solid var(--rule);
+  border-radius: 3px; font-size: 0.875em; overflow-wrap: anywhere;
+}
+.markdown pre.code {
+  margin: 0.5rem 0; white-space: pre; overflow-wrap: normal; font-size: var(--fs-sm);
+}
+.markdown pre.code code {
+  padding: 0; background: none; border: 0; font-size: inherit; overflow-wrap: normal;
+}
+.markdown blockquote {
+  margin: 0.5rem 0; padding: 0.1rem 0 0.1rem 0.9rem; color: var(--muted);
+  border-left: 3px solid var(--rule-strong);
+}
+.markdown hr { border: 0; border-top: 1px solid var(--rule); margin: 1rem 0; }
+.markdown table.md-table {
+  display: block; width: max-content; max-width: 100%; overflow-x: auto; margin: 0.5rem 0;
+}
+.markdown .md-table th {
+  position: static; text-transform: none; letter-spacing: 0; white-space: normal;
+  font-size: var(--fs-sm); color: var(--text);
+}
+.markdown .md-table td { vertical-align: top; font-size: var(--fs-sm); }
+
+/* Folds: a long text's sections, closed, so its outline shows at a glance; a long
+   log behind its last line. Each summary says how much is folded. */
+details.fold {
+  margin: 0.3rem 0; padding: 0 0.9rem; max-width: 100ch;
+  background: var(--surface); border: 1px solid var(--rule); border-radius: 6px;
+}
+details.fold[open] { padding-bottom: 0.6rem; }
+details.fold details.fold { background: var(--bg); }
+details.fold > summary {
+  display: flex; align-items: baseline; gap: 0.5rem; margin: 0 -0.9rem;
+  padding: 0.4rem 0.9rem; cursor: pointer; list-style: none; border-radius: 6px;
+}
+details.fold > summary::-webkit-details-marker { display: none; }
+details.fold > summary::before { content: "\\25b8"; flex: none; width: 0.8em; color: var(--faint); }
+details.fold[open] > summary::before { content: "\\25be"; }
+details.fold > summary:hover { background: color-mix(in srgb, var(--accent) 6%, transparent); }
+details.fold[open] > summary {
+  margin-bottom: 0.5rem; border-bottom: 1px solid var(--rule); border-radius: 6px 6px 0 0;
+}
+.fold-title { font-weight: 650; min-width: 0; }
+.fold-size {
+  flex: none; font-family: var(--mono); font-size: var(--fs-xs); color: var(--faint);
+  white-space: nowrap;
+}
+details.log { padding: 0; max-width: none; }
+details.log[open] { padding-bottom: 0; }
+details.log > summary { margin: 0; }
+details.log[open] > summary { margin: 0; }
+details.log > summary .fold-title {
+  font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+details.log > pre { border: 0; border-radius: 0 0 6px 6px; }
+
+/* Reading mode: a long text's "read" link targets its block, which then covers the
+   page on its own, every fold open; "close" goes back to where the block was. */
+.read-link { margin: 0 0 0.35rem; font-size: var(--fs-xs); }
+.read-link a { font-weight: 600; text-decoration: none; }
+.reading-close { display: none; }
+html:has(.readable:target) { overflow: hidden; }
+.readable:target {
+  position: fixed; inset: 0; z-index: 10; overflow: auto; margin: 0;
+  max-width: none; max-height: none; border: 0; border-radius: 0;
+  padding: 0 max(1.25rem, calc((100% - 74ch) / 2)) 4rem;
+  background: var(--bg); color: var(--text); font-size: 1.0625rem; line-height: 1.65;
+}
+.readable:target .reading-close { display: block; position: sticky; top: 0; z-index: 1;
+  max-width: none; margin: 0 0 1rem; padding: 0.75rem 0; text-align: right;
+  font-size: var(--fs-sm); background: var(--bg); border-bottom: 1px solid var(--rule);
+}
+.readable:target details::details-content { content-visibility: visible; display: block; }
+.readable:target details.fold {
+  max-width: none; padding: 0; background: none; border: 0; border-radius: 0;
+}
+.readable:target details.fold > summary {
+  margin: 1.75rem 0 0.5rem; padding: 0 0 0.3rem; cursor: default;
+  font-size: var(--fs-lg); border-bottom: 1px solid var(--rule); border-radius: 0;
+}
+.readable:target details.fold details.fold > summary {
+  margin-top: 1.25rem; font-size: var(--fs-md); border-bottom: 0;
+}
+.readable:target details.fold > summary::before { content: none; }
+.readable:target details.fold > summary:hover { background: none; }
+.readable:target details.log > summary { margin: 0 0 0.5rem; font-size: var(--fs-sm); }
+.readable:target pre { max-height: none; }
+.readable:target .markdown, .readable:target p, .readable:target li { max-width: none; }
 
 /* One-line notices: what is running now, what is missing, what could not be read. */
 #open-run, #current-step {
@@ -695,6 +949,78 @@ dl#step-produced dd { margin: 0; max-width: 100ch; }
 [id^="no-"]:not(#no-current-step) { color: var(--muted); font-style: italic; }
 #runs-link { font-weight: 600; }
 #run-count { font-size: var(--fs-lg); }
+
+/* The pipeline strip: a run's stages left to right, in their groups. Each stage
+   shows its state as a symbol and a word; the colour only repeats them. */
+#pipeline, #pipeline ol, .cards { list-style: none; margin: 0; padding: 0; }
+#pipeline { display: flex; flex-wrap: wrap; gap: 0.75rem 1.25rem; margin-bottom: 1.5rem; }
+.stage-group-name, .board-column h3 {
+  display: block; font-size: var(--fs-xs); font-weight: 650; color: var(--muted);
+  text-transform: uppercase; letter-spacing: 0.05em; margin: 0 0 0.3rem;
+}
+.stage-group ol { display: flex; flex-wrap: wrap; gap: 0.35rem; }
+.stage {
+  display: flex; flex-direction: column; min-width: 7.5rem; padding: 0.35rem 0.6rem;
+  background: var(--surface); border: 1px solid var(--rule);
+  border-top: 3px solid var(--rule-strong); border-radius: 4px; line-height: 1.35;
+}
+.stage-name { font-family: var(--mono); font-size: var(--fs-sm); font-weight: 600; }
+.stage-by { color: var(--muted); font-size: var(--fs-xs); }
+.stage-state { font-size: var(--fs-xs); font-weight: 600; }
+.stage-state::before { display: inline-block; width: 1.1em; text-align: center; }
+[data-stage="done"] { border-top-color: var(--ok); }
+[data-stage="done"] .stage-state { color: var(--ok); }
+[data-stage="done"] .stage-state::before { content: "\\2713"; }
+[data-stage="current"] {
+  border-top-color: var(--live); border-color: color-mix(in srgb, var(--live) 45%, var(--rule));
+  background: color-mix(in srgb, var(--live) 9%, var(--surface));
+}
+[data-stage="current"] .stage-state { color: var(--live); }
+[data-stage="current"] .stage-state::before { content: "\\25cf"; }
+[data-stage="to-come"] { background: transparent; border-style: dashed; border-top-style: solid; }
+[data-stage="to-come"] .stage-name { color: var(--muted); font-weight: 500; }
+[data-stage="to-come"] .stage-state { color: var(--faint); }
+[data-stage="to-come"] .stage-state::before { content: "\\25cb"; }
+[data-stage="failed"] { border-top-color: var(--bad); }
+[data-stage="failed"] .stage-state { color: var(--bad); }
+[data-stage="failed"] .stage-state::before { content: "\\2717"; }
+[data-stage="skipped"] { background: transparent; border-top-color: var(--rule); }
+[data-stage="skipped"] .stage-name { color: var(--faint); text-decoration: line-through; }
+[data-stage="skipped"] .stage-state { color: var(--faint); }
+[data-stage="skipped"] .stage-state::before { content: "\\2013"; }
+
+/* The board: one column per stage group, one card per run. What waits on the
+   operator is the column that matters most, so it is marked out. */
+#board {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr));
+  gap: 0.75rem; margin-bottom: 1.5rem;
+}
+.board-column {
+  padding: 0.6rem 0.7rem; background: var(--sunken);
+  border: 1px solid var(--rule); border-radius: 6px; min-width: 0;
+}
+#column-waiting {
+  background: color-mix(in srgb, var(--attn) 9%, var(--surface));
+  border-color: color-mix(in srgb, var(--attn) 40%, var(--rule));
+  border-top: 3px solid var(--attn);
+}
+#column-waiting h3 { color: var(--attn); }
+.column-count { font-family: var(--mono); color: var(--faint); margin-left: 0.25rem; }
+.cards { display: flex; flex-direction: column; gap: 0.4rem; }
+.card {
+  padding: 0.45rem 0.6rem; background: var(--surface); border: 1px solid var(--rule);
+  border-radius: 4px; line-height: 1.35; overflow-wrap: anywhere;
+}
+.card > a { font-family: var(--mono); font-size: var(--fs-sm); font-weight: 650; }
+.card-status { font-size: var(--fs-xs); margin-left: 0.25rem; }
+.card-stage { display: block; font-size: var(--fs-sm); margin-top: 0.2rem; }
+.card-request { display: block; color: var(--muted); font-size: var(--fs-sm); margin-top: 0.2rem; }
+.no-cards { color: var(--faint); font-style: italic; font-size: var(--fs-sm); }
+.more-cards { font-size: var(--fs-sm); margin-top: 0.5rem; }
+@media (max-width: 40rem) {
+  body { padding: 1.25rem 1rem 3rem; }
+  .stage { min-width: 6rem; }
+}
 """
 
 
@@ -769,8 +1095,92 @@ def _render_open_run(open_run: OpenRun | None | Unreadable) -> str:
     )
 
 
-def render_page(data: PageData) -> str:
-    """Return the full HTML page for the given page data."""
+# The board's columns, left to right: each group's key, as the factory publishes it,
+# and its heading. "done" is the board's own: a run that has ended.
+BOARD_COLUMNS = (
+    ("planning", "Planning"),
+    ("waiting", "Waiting on you"),
+    ("building", "Building"),
+    ("reviewing", "Reviewing"),
+    ("done", "Done"),
+)
+COLUMN_NAMES = dict(BOARD_COLUMNS)
+DONE_SHOWN = 5  # how many of the newest ended runs the board's Done column shows
+
+
+def _stage_label(stage: Stage) -> str:
+    """Return a stage's name as shown: an operator's wait is "your approval" and so on."""
+    return f"your {stage.name}" if stage.by == "operator" else stage.name
+
+
+def _card_stage(card: Card) -> str:
+    """Return what a card says of the stage its run is at; "" for none."""
+    stage = card.current
+    if stage is None or card.ended:
+        return ""
+    if stage.by == "operator":
+        return f"waits for {_stage_label(stage)}"
+    return f"at {stage.name}"
+
+
+def _render_card(card: Card) -> str:
+    """Return the board's line for one run, ending in a newline."""
+    stage = _card_stage(card)
+    stage_line = ""
+    if stage:
+        stage_line = f' <span class="card-stage">{html.escape(stage)}</span>'
+    request = html.escape(_first_words(card.request))
+    return (
+        f'<li class="card" id="card-{card.id}">'
+        f'<a href="/runs/{card.id}">Run {card.id}</a> '
+        f'<span class="card-status"{_status_hook(card.status)}>'
+        f"{html.escape(card.status)}</span>{stage_line} "
+        f'<span class="card-request">{request}</span></li>\n'
+    )
+
+
+def _render_column(key: str, cards: list[Card], more: bool) -> str:
+    """Return the board's lines for one column, each ending in a newline."""
+    if cards:
+        listing = '<ol class="cards">\n' + "".join(map(_render_card, cards)) + "</ol>\n"
+    else:
+        listing = '<p class="no-cards">Nothing here</p>\n'
+    more_line = ""
+    if more:
+        more_line = '<p class="more-cards"><a href="/runs">All runs</a></p>\n'
+    return (
+        f'<section class="board-column" id="column-{key}">\n'
+        f'<h3>{COLUMN_NAMES[key]} <span class="column-count">{len(cards)}</span></h3>\n'
+        f"{listing}{more_line}</section>\n"
+    )
+
+
+def _render_board(board: tuple[Card, ...] | Unreadable | None) -> str:
+    """Return the page lines for the board, each ending in a newline; none if not read.
+
+    The cards come newest first, as the factory gives them; the Done column keeps the
+    newest ``DONE_SHOWN`` and links to every run when there are more.
+    """
+    if board is None:
+        return ""
+    if board is UNREADABLE:
+        return (
+            "<h2>Board</h2>\n"
+            '<p id="board-unavailable">Board unavailable: '
+            "could not run the factory's status command</p>\n"
+        )
+    columns = ""
+    for key, _ in BOARD_COLUMNS:
+        cards = [card for card in board if card.column == key]
+        shown = cards[:DONE_SHOWN] if key == "done" else cards
+        columns += _render_column(key, shown, more=len(shown) < len(cards))
+    return '<h2>Board</h2>\n<div id="board">\n' + columns + "</div>\n"
+
+
+def render_page(
+    data: PageData, board: tuple[Card, ...] | Unreadable | None = None
+) -> str:
+    """Return the full HTML page for the given page data, and the board if read."""
     count, latest, open_run = data
     if count is UNREADABLE:
         status = (
@@ -783,6 +1193,7 @@ def render_page(data: PageData) -> str:
         "tomfactory viewer",
         "<h1>Hello from the factory</h1>\n"
         f"{_render_open_run(open_run)}"
+        f"{_render_board(board)}"
         '<p><a id="runs-link" href="/runs">All runs</a></p>\n'
         f"{status}\n"
         f"{_render_latest(latest)}",
@@ -962,8 +1373,8 @@ def _render_run_facts(run: RunDetail) -> str:
     label = "Outcome" if summary.ended else "State"
     lines = (
         '<dl id="run">\n'
-        f'<dt>Request</dt><dd id="run-request">{html.escape(summary.request)}</dd>\n'
-        f'<dt>Target</dt><dd id="run-target">{html.escape(run.target)}</dd>\n'
+        + _render_request(summary.request)
+        + f'<dt>Target</dt><dd id="run-target">{html.escape(run.target)}</dd>\n'
         f'<dt>Branch</dt><dd id="run-branch">{html.escape(run.branch) or "none"}</dd>\n'
         f'<dt>{label}</dt><dd id="run-status"{_status_hook(summary.status)}>'
         f"{html.escape(summary.status)}</dd>\n"
@@ -977,8 +1388,67 @@ def _render_run_facts(run: RunDetail) -> str:
     )
 
 
-def render_run_page(data: RunPageData) -> str:
-    """Return the full HTML page for one run, its steps and events in the order given."""
+def _render_request(request: str) -> str:
+    """Return the run's request as Markdown, with a reading mode when it is long."""
+    long = _render_long_markdown("run-request", request)
+    if long is None:
+        return (
+            '<dt>Request</dt><dd id="run-request" class="markdown">'
+            f"{render_markdown(request)}</dd>\n"
+        )
+    return f"<dt>Request</dt><dd>{long}</dd>\n"
+
+
+def _stage_words(stage: Stage) -> str:
+    """Return a stage's state in words: "to come"; "done, 2 tries" for one sent back."""
+    words = stage.state.replace("-", " ")
+    return f"{words}, {stage.tries} tries" if stage.tries > 1 else words
+
+
+def _render_stage(stage: Stage) -> str:
+    """Return the strip's line for one stage, ending in a newline."""
+    by = "you" if stage.by == "operator" else stage.by
+    return (
+        f'<li class="stage" data-stage="{html.escape(stage.state)}">'
+        f'<span class="stage-name">{html.escape(_stage_label(stage))}</span> '
+        f'<span class="stage-by">{html.escape(by)}</span> '
+        f'<span class="stage-state">{html.escape(_stage_words(stage))}</span></li>\n'
+    )
+
+
+def _render_pipeline(stages: tuple[Stage, ...] | Unreadable | None) -> str:
+    """Return the page lines for a run's pipeline strip, each ending in a newline.
+
+    Nothing if the stages were not read. Consecutive stages of one group share its
+    heading, so a dialogue's waits read as "Waiting on you".
+    """
+    if stages is None:
+        return ""
+    heading = "<h2>Pipeline</h2>\n"
+    if stages is UNREADABLE:
+        return heading + (
+            '<p id="pipeline-unavailable">Pipeline unavailable: '
+            "could not run the factory's show command</p>\n"
+        )
+    if not stages:
+        return heading + '<p id="no-pipeline">No stages published for this run</p>\n'
+    groups = ""
+    for group, members in groupby(stages, key=lambda stage: stage.group):
+        name = html.escape(COLUMN_NAMES.get(group, group))
+        groups += (
+            f'<li class="stage-group" data-group="{html.escape(group)}">'
+            f'<span class="stage-group-name">{name}</span><ol>\n'
+            + "".join(map(_render_stage, members))
+            + "</ol></li>\n"
+        )
+    return heading + '<ol id="pipeline">\n' + groups + "</ol>\n"
+
+
+def render_run_page(
+    data: RunPageData, stages: tuple[Stage, ...] | Unreadable | None = None
+) -> str:
+    """Return the full HTML page for one run, its steps and events in the order given,
+    and its pipeline strip if its stages were read."""
     run_id, run, steps, events, read_at = data
     if run is None:
         return _document(
@@ -994,6 +1464,7 @@ def render_run_page(data: RunPageData) -> str:
     else:
         body = (
             _render_run_facts(run)
+            + _render_pipeline(stages)
             + _render_current_step(data)
             + _render_steps(run_id, steps, read_at)
             + "<h2>Latest activity</h2>\n"
@@ -1006,6 +1477,395 @@ def render_run_page(data: RunPageData) -> str:
     )
 
 
+# ------------------------------------------------------------------------- long texts
+#
+# A step's prompt, a plan and an agent's reply are Markdown; test output is a log.
+# Both come from agents, so they are untrusted: every character of them is escaped,
+# and the only markup on the page is the markup written here. A Markdown link keeps
+# its target only if it is http(s) or relative.
+#
+# The renderer covers the subset the factory's texts use: headings, paragraphs,
+# lists (nested), emphasis, inline code, fenced code, tables, block quotes, rules and
+# links. It reads the text into blocks, each already HTML, then folds the blocks of a
+# long text by its headings.
+
+LONG_TEXT_BYTES = 2048  # a text this long folds by section and gets a reading mode
+LONG_LOG_LINES = 20  # a log with more lines than this folds too, however few bytes
+
+_HEADING = re.compile(r" {0,3}(#{1,6})[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*")
+_FENCE = re.compile(r"( *)(`{3,}(?!.*`)|~{3,})(.*)")  # no ` after a ``` fence: inline code
+_RULE = re.compile(r" {0,3}([-*_])(?: *\1){2,} *")
+_QUOTE = re.compile(r" {0,3}> ?(.*)")
+_LIST_ITEM = re.compile(r"( *)([-*+]|\d{1,9}[.)])(?:[ \t]+(.*))?")
+_TABLE_DIVIDER = re.compile(r" *\|? *:?-+:? *(?:\| *:?-+:? *)*\|? *")
+
+# Inline: a code span or a link, found before the rest of the text is escaped, so
+# neither is emphasised inside nor broken by escaping.
+_CODE_OR_LINK = re.compile(
+    r"(?P<ticks>`+)(?P<code>.+?)(?<!`)(?P=ticks)(?!`)"
+    r"|\[(?P<label>[^\[\]\n]+)\]\((?P<href>[^()\s]*)\)"
+)
+_PLACEHOLDER = re.compile(r"\x00(\d+)\x00")
+# Emphasis is found in text already escaped, whose only markup is placeholders.
+_STRONG = re.compile(r"\*\*(?=\S)(.+?)(?<=\S)\*\*")
+_EM = re.compile(r"(?<![*\w])\*(?=[^\s*])(.+?)(?<=[^\s*])\*(?![*\w])")
+_EM_UNDERSCORE = re.compile(r"(?<!\w)_(?=[^\s_])(.+?)(?<=[^\s_])_(?!\w)")
+_SCHEME = re.compile(r"([A-Za-z][A-Za-z0-9+.-]*):")
+_UNSAFE_IN_HREF = re.compile(r"[\x00-\x20\x7f\\]")
+
+
+def _safe_href(href: str) -> str | None:
+    """Return a link's target if it is http(s) or relative, else None.
+
+    Whitespace, control characters and backslashes are refused outright: browsers
+    drop or reinterpret them, so ``java\\tscript:`` or ``/\\host`` would not mean
+    what they seem to. ``//host`` is refused as well: it leaves the site.
+    """
+    if not href or href.startswith("//") or _UNSAFE_IN_HREF.search(href):
+        return None
+    scheme = _SCHEME.match(href)
+    if scheme and scheme.group(1).lower() not in ("http", "https"):
+        return None
+    return href
+
+
+def _inline(text: str) -> str:
+    """Return one paragraph's or cell's text as HTML: escaped, with its inline markup."""
+    pieces = []
+
+    def hold(markup: str) -> str:
+        pieces.append(markup)
+        return f"\x00{len(pieces) - 1}\x00"
+
+    def code_or_link(match: re.Match) -> str:
+        if match.group("ticks"):
+            code = match.group("code")
+            if code.startswith(" ") and code.endswith(" ") and code.strip():
+                code = code[1:-1]
+            return hold(f"<code>{html.escape(code)}</code>")
+        href = _safe_href(match.group("href"))
+        if href is None:
+            return hold(html.escape(match.group(0)))
+        return hold(f'<a href="{html.escape(href)}">{_inline(match.group("label"))}</a>')
+
+    held = _CODE_OR_LINK.sub(code_or_link, text.replace("\x00", "�"))
+    marked = html.escape(held)
+    marked = _STRONG.sub(r"<strong>\1</strong>", marked)
+    marked = _EM.sub(r"<em>\1</em>", marked)
+    marked = _EM_UNDERSCORE.sub(r"<em>\1</em>", marked)
+    return _PLACEHOLDER.sub(lambda m: pieces[int(m.group(1))], marked)
+
+
+class _Block(NamedTuple):
+    """One block of a Markdown text, rendered, with what folding needs to know of it."""
+
+    html: str  # the block as HTML, ending in a newline
+    size: int  # bytes of the Markdown it came from, with the blank lines after it
+    level: int = 0  # a heading's level, 1 to 6; 0 for any other block
+    title: str = ""  # a heading's text as HTML
+    paragraph: bool = False  # a plain paragraph, which a tight list item unwraps
+
+
+def _indent(line: str) -> int:
+    return len(line) - len(line.lstrip(" "))
+
+
+def _starts_block(lines: list[str], i: int) -> bool:
+    """Whether ``lines[i]`` begins a block other than a paragraph, so ends one."""
+    line = lines[i]
+    return bool(
+        _HEADING.fullmatch(line) or _FENCE.fullmatch(line) or _RULE.fullmatch(line)
+        or _QUOTE.fullmatch(line) or _LIST_ITEM.fullmatch(line) or _starts_table(lines, i)
+    )  # fmt: skip
+
+
+def _starts_table(lines: list[str], i: int) -> bool:
+    return (
+        "|" in lines[i]
+        and i + 1 < len(lines)
+        and "|" in lines[i + 1]
+        and _TABLE_DIVIDER.fullmatch(lines[i + 1]) is not None
+    )
+
+
+def _read_fence(lines: list[str], i: int) -> tuple[str, int]:
+    """A fenced code block, kept verbatim; one never closed runs to the end."""
+    indent, fence, _ = _FENCE.fullmatch(lines[i]).groups()  # the info string is not shown
+    close = re.compile(rf" *{re.escape(fence[0])}{{{len(fence)},}} *")
+    code, i = [], i + 1
+    while i < len(lines) and not close.fullmatch(lines[i]):
+        line = lines[i]
+        code.append(line[min(len(indent), _indent(line)) :])
+        i += 1
+    body = "".join(f"{html.escape(line)}\n" for line in code)
+    return f'<pre class="code"><code>{body}</code></pre>\n', i + 1
+
+
+def _table_cells(line: str) -> list[str]:
+    """Split a table row at its bars, except bars in code spans or written ``\\|``."""
+    row = line.strip()
+    row = row[1:] if row.startswith("|") else row
+    row = row[:-1] if row.endswith("|") and not row.endswith("\\|") else row
+    cells, cell, in_code = [], "", False
+    for i, char in enumerate(row):
+        if char == "`":
+            in_code = not in_code
+        if char == "|" and not in_code and (i == 0 or row[i - 1] != "\\"):
+            cells.append(cell)
+            cell = ""
+        else:
+            cell += char
+    return [c.strip().replace("\\|", "|") for c in cells + [cell]]
+
+
+def _read_table(lines: list[str], i: int) -> tuple[str, int]:
+    header = _table_cells(lines[i])
+    rows, i = [], i + 2
+    while i < len(lines) and lines[i].strip() and "|" in lines[i]:
+        cells = _table_cells(lines[i])
+        rows.append((cells + [""] * len(header))[: len(header)])
+        i += 1
+
+    def row(cells: list[str], tag: str) -> str:
+        return "<tr>" + "".join(f"<{tag}>{_inline(c)}</{tag}>" for c in cells) + "</tr>\n"
+
+    return (
+        '<table class="md-table">\n<thead>\n' + row(header, "th") + "</thead>\n<tbody>\n"
+        + "".join(row(cells, "td") for cells in rows) + "</tbody>\n</table>\n",
+        i,
+    )  # fmt: skip
+
+
+def _read_quote(lines: list[str], i: int) -> tuple[str, int]:
+    """A block quote: its ``>`` lines, and lines that run on its last paragraph."""
+    quoted = []
+    while i < len(lines) and lines[i].strip():
+        match = _QUOTE.fullmatch(lines[i])
+        if match is None and _starts_block(lines, i):
+            break
+        quoted.append(lines[i].strip() if match is None else match.group(1))
+        i += 1
+    return f"<blockquote>\n{_render_blocks(quoted)}</blockquote>\n", i
+
+
+def _read_list(lines: list[str], i: int) -> tuple[str, int]:
+    """A list: items at the first item's indent and kind; deeper lines belong to an item."""
+    first = _LIST_ITEM.fullmatch(lines[i])
+    indent, ordered = len(first.group(1)), first.group(2)[0].isdigit()
+    items = []
+    while i < len(lines):
+        item = _LIST_ITEM.fullmatch(lines[i])
+        if not item or len(item.group(1)) != indent or item.group(2)[0].isdigit() != ordered:
+            break
+        content = indent + len(item.group(2)) + 1  # the column the item's text starts at
+        body, i = [item.group(3) or ""], i + 1
+        while i < len(lines):
+            line = lines[i]
+            if not line.strip():
+                after = next((j for j in range(i, len(lines)) if lines[j].strip()), None)
+                if after is None or _indent(lines[after]) <= indent:
+                    break  # the blank line ends the item; a sibling may follow it
+                body.append("")
+            elif _indent(line) > indent:
+                body.append(line[min(content, _indent(line)) :])
+            elif body[-1].strip() and not _starts_block(lines, i):
+                body.append(line.strip())  # a line running on the item's paragraph
+            else:
+                break
+            i += 1
+        items.append(body)
+        while i < len(lines) and not lines[i].strip():
+            i += 1
+    tag = "ol" if ordered else "ul"
+    start = int(first.group(2)[:-1]) if ordered else 1
+    opening = f'<{tag} start="{start}">' if start != 1 else f"<{tag}>"
+    return opening + "\n" + "".join(_list_item(body) for body in items) + f"</{tag}>\n", i
+
+
+def _list_item(body: list[str]) -> str:
+    blocks = _blocks(body)
+    if len(blocks) == 1 and blocks[0].paragraph:
+        return f"<li>{blocks[0].html[3:-5]}</li>\n"  # a tight item: no <p> around its text
+    return "<li>" + "".join(block.html for block in blocks) + "</li>\n"
+
+
+def _read_paragraph(lines: list[str], i: int) -> tuple[str, int]:
+    text = [lines[i].strip()]
+    i += 1
+    while i < len(lines) and lines[i].strip() and not _starts_block(lines, i):
+        text.append(lines[i].strip())
+        i += 1
+    return f"<p>{_inline(chr(10).join(text))}</p>\n", i
+
+
+def _blocks(lines: list[str], sizes: list[int] | None = None) -> list[_Block]:
+    """Read lines of Markdown into blocks; ``sizes`` are the lines' bytes, if counted."""
+    blocks, i = [], 0
+    while i < len(lines):
+        line, start = lines[i], i
+        if not line.strip():
+            i += 1
+            continue
+        heading = _HEADING.fullmatch(line)
+        level, title, paragraph = 0, "", False
+        if heading:
+            level, title = len(heading.group(1)), _inline(heading.group(2))
+            tag = f"h{min(level + 2, 6)}"
+            markup, i = f"<{tag}>{title}</{tag}>\n", i + 1
+        elif _FENCE.fullmatch(line):
+            markup, i = _read_fence(lines, i)
+        elif _RULE.fullmatch(line):
+            markup, i = "<hr>\n", i + 1
+        elif _starts_table(lines, i):
+            markup, i = _read_table(lines, i)
+        elif _QUOTE.fullmatch(line):
+            markup, i = _read_quote(lines, i)
+        elif _LIST_ITEM.fullmatch(line):
+            markup, i = _read_list(lines, i)
+        else:
+            (markup, i), paragraph = _read_paragraph(lines, i), True
+        while i < len(lines) and not lines[i].strip():
+            i += 1  # the blank lines after a block count towards its size
+        size = sum(sizes[start:i]) if sizes else 0
+        blocks.append(_Block(markup, size, level, title, paragraph))
+    return blocks
+
+
+def _render_blocks(lines: list[str]) -> str:
+    return "".join(block.html for block in _blocks(lines))
+
+
+def _text_blocks(text: str) -> list[_Block]:
+    """Read a whole text into blocks, each knowing its size in bytes."""
+    raw = text.replace("\x00", "�").splitlines(keepends=True)
+    return _blocks([line.rstrip("\r\n") for line in raw], [len(line.encode()) for line in raw])
+
+
+def render_markdown(text: str) -> str:
+    """Return Markdown as HTML: every character of the text escaped, nothing folded.
+
+    Headings become ``h3`` to ``h6``, below the page's own ``h1`` and ``h2``.
+    """
+    return "".join(block.html for block in _text_blocks(text))
+
+
+def _size_words(size: int) -> str:
+    """Return a size in bytes as e.g. ``850 B``, ``2.9 KB`` or ``12 KB``."""
+    if size < 1024:
+        return f"{size} B"
+    kilobytes = size / 1024
+    return f"{kilobytes:.1f} KB" if kilobytes < 10 else f"{round(kilobytes)} KB"
+
+
+def _split_at(blocks: list[_Block], starts: Callable[[_Block], bool]) -> tuple:
+    """Split blocks into those before the first that ``starts`` a fold, and the folds:
+    each a heading and the blocks under it."""
+    lead, folds = [], []
+    for block in blocks:
+        if starts(block):
+            folds.append((block, []))
+        elif folds:
+            folds[-1][1].append(block)
+        else:
+            lead.append(block)
+    return lead, folds
+
+
+def _fold(heading: _Block, body: list[_Block], inner: bool) -> str:
+    """Return a closed ``<details>``: the heading and its size, then what is under it.
+
+    With ``inner``, the headings under it fold in turn, one level deep.
+    """
+    size = heading.size + sum(block.size for block in body)
+    if inner:
+        lead, parts = _split_at(body, lambda block: block.level > 0)
+        shown = "".join(b.html for b in lead) + "".join(_fold(*p, False) for p in parts)
+    else:
+        shown = "".join(block.html for block in body)
+    return (
+        f'<details class="fold" data-level="{heading.level}"><summary>'
+        f'<span class="fold-title">{heading.title}</span> '
+        f'<span class="fold-size">· {_size_words(size)}</span></summary>\n'
+        f"{shown}</details>\n"
+    )
+
+
+def render_folded_markdown(text: str) -> str:
+    """Return Markdown as HTML, a long text folded by its sections.
+
+    A text under ``LONG_TEXT_BYTES``, or without headings, is ``render_markdown``'s.
+    Otherwise what comes before the first heading stays open, and each section is a
+    closed fold. A section starts at a heading of level one or two (or the text's
+    shallowest level, if deeper); deeper headings fold inside it. Folding by level
+    alone would not do: the factory's prompts embed whole documents, whose headings
+    start again at level one, and would swallow the prompt's own later sections.
+    """
+    blocks = _text_blocks(text)
+    levels = [block.level for block in blocks if block.level]
+    if len(text.encode()) < LONG_TEXT_BYTES or not levels:
+        return "".join(block.html for block in blocks)
+    top = max(2, min(levels))
+    lead, sections = _split_at(blocks, lambda block: 0 < block.level <= top)
+    return "".join(b.html for b in lead) + "".join(_fold(*s, True) for s in sections)
+
+
+def _is_long_log(text: str) -> bool:
+    return len(text.encode()) >= LONG_TEXT_BYTES or len(text.splitlines()) > LONG_LOG_LINES
+
+
+def render_log(text: str) -> str:
+    """Return a program's raw output, preformatted; a long one folds behind its
+    last non-blank line (where a test runner prints its summary), its size and its
+    line count."""
+    pre = f"<pre>{html.escape(text)}</pre>\n"
+    if not _is_long_log(text):
+        return pre
+    said = [line for line in text.splitlines() if line.strip()]
+    last = said[-1] if said else ""
+    facts = f"{_size_words(len(text.encode()))}, {len(text.splitlines())} lines"
+    return (
+        '<details class="fold log"><summary>'
+        f'<code class="fold-title">{html.escape(last)}</code> '
+        f'<span class="fold-size">· {facts}</span></summary>\n{pre}</details>\n'
+    )
+
+
+def _readable(block_id: str, content: str, kind: str) -> str:
+    """Return a long text's block with its reading mode: a link that shows the block
+    alone over the page, and inside it a link back to where it was.
+
+    ``kind`` is the block's class, ``markdown`` or ``log``. The stylesheet's
+    ``:target`` rule does the showing, so the browser's Back button closes it too.
+    """
+    return (
+        f'<p class="read-link" id="{block_id}-place">'
+        f'<a href="#{block_id}">⤢ read</a></p>\n'
+        f'<div id="{block_id}" class="{kind} readable">\n'
+        f'<p class="reading-close"><a href="#{block_id}-place">✕ close</a></p>\n'
+        f"{content}</div>\n"
+    )
+
+
+def _render_long_markdown(block_id: str, text: str) -> str | None:
+    """A Markdown text long enough for a reading mode, as its readable block; else None."""
+    if len(text.encode()) < LONG_TEXT_BYTES:
+        return None
+    return _readable(block_id, render_folded_markdown(text), "markdown")
+
+
+def _produced_id(key: str, taken: set[str]) -> str:
+    """Return the id of a produced field's block: made from its key (untrusted), safe
+    in a URL and not one of ``taken``, which it joins."""
+    slug = re.sub(r"[^a-z0-9]+", "-", key.lower()).strip("-")
+    block_id = f"produced-{slug or 'field'}"
+    candidate, n = block_id, 1
+    while candidate in taken:
+        n += 1
+        candidate = f"{block_id}-{n}"
+    taken.add(candidate)
+    return candidate
+
+
 def _render_produced(produced: dict | Unreadable) -> str:
     """Return the page lines for what a step produced, each ending in a newline."""
     if produced is UNREADABLE:
@@ -1015,12 +1875,36 @@ def _render_produced(produced: dict | Unreadable) -> str:
         )
     if not produced:
         return '<p id="no-produced">Nothing produced</p>\n'
-    lines = '<dl id="step-produced">\n'
+    lines, taken = '<dl id="step-produced">\n', set()
     for key, value in produced.items():
-        if not isinstance(value, str):
-            value = json.dumps(value, indent=2, ensure_ascii=False)
-        lines += f"<dt>{html.escape(key)}</dt><dd><pre>{html.escape(value)}</pre></dd>\n"
+        block_id = _produced_id(key, taken)
+        lines += f"<dt>{html.escape(key)}</dt>{_render_produced_value(block_id, key, value)}\n"
     return lines + "</dl>\n"
+
+
+LOG_FIELDS = frozenset({"output"})  # produced fields holding a program's raw output
+
+
+def _render_produced_value(block_id: str, key: str, value) -> str:
+    """Return one produced value as a ``<dd>``: text as Markdown (output as a log), a
+    list of texts as a list, anything else as indented JSON in a log."""
+    if isinstance(value, str) and key not in LOG_FIELDS:
+        long = _render_long_markdown(block_id, value)
+        if long is None:
+            return f'<dd class="markdown">{render_markdown(value)}</dd>'
+        return f"<dd>{long}</dd>"
+    if isinstance(value, list) and value and all(isinstance(item, str) for item in value):
+        items = "".join(_list_item(item.splitlines()) for item in value)
+        return f'<dd class="markdown"><ul>\n{items}</ul>\n</dd>'
+    text = value if isinstance(value, str) else json.dumps(value, indent=2, ensure_ascii=False)
+    return f"<dd>{_render_long_log(block_id, text)}</dd>"
+
+
+def _render_long_log(block_id: str, text: str) -> str:
+    """A log as a plain ``<pre>``, or, when long, as its readable block."""
+    if not _is_long_log(text):
+        return f"<pre>{html.escape(text)}</pre>"
+    return _readable(block_id, render_log(text), "log")
 
 
 def _render_check_rows(checks: tuple[Check, ...] | Unreadable) -> str:
@@ -1042,8 +1926,9 @@ def _render_check_rows(checks: tuple[Check, ...] | Unreadable) -> str:
             f'<tr><td class="check-name">{html.escape(check.name)}</td>'
             f'<td class="check-result"{_result_hook(_check_result(check))}>'
             f"{_check_result(check)}</td>"
-            f'<td class="check-note"><pre>{html.escape(check.note)}</pre></td></tr>\n'
-            for check in checks
+            f'<td class="check-note">{_render_long_log(f"check-{n}-note", check.note)}</td>'
+            "</tr>\n"
+            for n, check in enumerate(checks, start=1)
         )
         + "</tbody>\n"
         "</table>\n"
@@ -1092,7 +1977,10 @@ def _render_step_facts(step: StepDetail, read_at: datetime) -> str:
         f'<dd id="step-duration">{_step_duration(summary, read_at)}</dd>\n'
         "</dl>\n"
         "<h2>Asked</h2>\n"
-        f'<pre id="step-asked">{html.escape(step.asked)}</pre>\n'
+        + (
+            _render_long_markdown("step-asked", step.asked)
+            or f'<div id="step-asked" class="markdown">{render_markdown(step.asked)}</div>\n'
+        )
     )
 
 
@@ -1132,7 +2020,7 @@ class Response(NamedTuple):
 
 
 def _home_route() -> Response:
-    return Response(200, render_page(read_page_data()))
+    return Response(200, render_page(read_page_data(), read_board()))
 
 
 def _runs_route() -> Response:
@@ -1141,7 +2029,10 @@ def _runs_route() -> Response:
 
 def _run_route(run_id: str) -> Response:
     data = read_run_page_data(int(run_id))
-    return Response(404 if data.run is None else 200, render_run_page(data))
+    if data.run is None:
+        return Response(404, render_run_page(data))
+    stages = read_stages(int(run_id)) if isinstance(data.run, RunDetail) else None
+    return Response(200, render_run_page(data, stages))
 
 
 def _step_route(run_id: str, step_id: str) -> Response:
