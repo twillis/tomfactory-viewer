@@ -743,7 +743,7 @@ a { color: var(--accent); text-decoration-thickness: 1px; text-underline-offset:
 a:hover { text-decoration-thickness: 2px; }
 strong { font-weight: 650; }
 pre, code, .run-id, .run-created, .run-duration, .step-attempt, .step-duration,
-.step-checks, .event-time, .event-kind, .check-name, #run-branch, #run-target,
+.step-checks, .step-started, .step-ended, .event-time, .event-kind, .check-name, #run-branch, #run-target,
 #run-attempt-limit, #step-name, #step-attempt, #step-duration, #run-count {
   font-family: var(--mono); font-size: var(--fs-sm);
 }
@@ -782,9 +782,9 @@ td a:hover { text-decoration: underline; }
 tbody tr:last-child td { border-bottom: 0; }
 tbody tr:hover td { background: color-mix(in srgb, var(--accent) 5%, transparent); }
 .run-id, .run-created, .run-duration, .step-attempt, .step-duration, .event-time,
-.run-status, .step-result, .check-result { white-space: nowrap; }
+.step-started, .step-ended, .run-status, .step-result, .check-result { white-space: nowrap; }
 .run-duration, .step-attempt, .step-duration { text-align: right; }
-table#runs th:nth-child(5), table#steps th:nth-child(3), table#steps th:nth-child(4) {
+table#runs th:nth-child(5), table#steps th:nth-child(3), table#steps th:nth-child(6) {
   text-align: right;
 }
 .run-request, .event-summary { overflow-wrap: anywhere; }
@@ -1345,6 +1345,13 @@ def _step_duration(step: StepSummary, read_at: datetime) -> str:
     return duration
 
 
+def _step_end(step: StepSummary) -> str:
+    """Return when the step ended as text; empty while it has not finished."""
+    if not step.finished:
+        return ""
+    return _format_time(step.ended_at)
+
+
 def _step_link(run_id: int, step: StepSummary) -> str:
     """Return the step's name, linked to its page."""
     return f'<a href="/runs/{run_id}/steps/{step.id}">{html.escape(step.name)}</a>'
@@ -1380,6 +1387,8 @@ def _render_step_row(run_id: int, step: StepSummary, read_at: datetime) -> str:
         f'<td class="step-name">{_step_link(run_id, step)}</td>'
         f'<td class="step-persona">{html.escape(step.persona)}</td>'
         f'<td class="step-attempt">{step.attempt}</td>'
+        f'<td class="step-started">{_format_time(step.started_at)}</td>'
+        f'<td class="step-ended">{_step_end(step)}</td>'
         f'<td class="step-duration">{_step_duration(step, read_at)}</td>'
         f'<td class="step-result"{_result_hook(result)}>{result}</td>'
         f'<td class="step-checks">{checks}</td>'
@@ -1401,8 +1410,8 @@ def _render_steps(
     return (
         '<table id="steps">\n'
         "<thead>\n"
-        "<tr><th>Name</th><th>Persona</th><th>Attempt</th><th>Duration</th>"
-        "<th>Result</th><th>Checks</th></tr>\n"
+        "<tr><th>Name</th><th>Persona</th><th>Attempt</th><th>Started</th>"
+        "<th>Ended</th><th>Duration</th><th>Result</th><th>Checks</th></tr>\n"
         "</thead>\n"
         "<tbody>\n"
         + "".join(_render_step_row(run_id, step, read_at) for step in steps)
@@ -2095,6 +2104,11 @@ _ROUTES = (
 
 
 class _Handler(BaseHTTPRequestHandler):
+    def end_headers(self) -> None:
+        """Mark every response, pages and refusals alike, as never to be stored."""
+        self.send_header("Cache-Control", "no-store")
+        super().end_headers()
+
     def do_GET(self) -> None:
         path = self.path.split("?", 1)[0]
         for pattern, route in _ROUTES:
