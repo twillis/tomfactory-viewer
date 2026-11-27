@@ -1,6 +1,6 @@
-# Run 111
+# Run 111: accepted
 
-*A change run, started 2026-11-27 02:44 UTC.*
+*A change run, started 2026-11-27 02:44 UTC, took 15m 21s, an estimated $4.09 of agent time.*
 
 ## The request
 
@@ -243,3 +243,380 @@ By hand, with runs queued behind an open one:
 - Readable top to bottom: the new rule sits as a named constant and a plain function beside the existing not-ended rule, and the board loop uses named intermediate values with no clever one-liners.
 - Following Python's strengths: NamedTuple properties, a sorted() with a key, enumerate(start=1), and sqlite3's own conn.execute form for the changed query.
 - Parametrised tests: column placement, in_line, holds_line, the open-run cases, the runs-page rows and queued-card escaping are each one test with a table of cases.
+
+## How it went
+
+| Step | Attempt | Result |
+|------|---------|--------|
+| plan | 1 | passed |
+| plan | 2 | passed |
+| baseline | 1 | passed |
+| write_tests | 1 | passed |
+| red | 1 | passed |
+| build | 1 | passed |
+| test | 1 | passed |
+| architecture_review | 1 | passed |
+| document | 1 | passed |
+| review | 1 | passed |
+| finish | 1 | passed |
+
+**Outcome: accepted.** the tests pass and the review found the result matches the request, the plan and the ideals
+
+## The review: accept
+
+- The board has a Queued column left of Planning, holding every queued run that has not ended, lowest id first. Each card shows 'Place n' (1 is next), the run's linked number and the first ten words of its request, as the request asks.
+- A queued run is in no other column: Card.column returns 'queued' before the waiting and stage checks. A run that was queued and then abandoned has an outcome and goes to Done. The served test shows the open run still in its usual column.
+- Your ruling is applied whole. The home page's open-run line uses a new rule, _HOLDS_LINE_SQL (no outcome and a state other than 'queued'), and the /runs page puts <mark> only on the run that holds the line. Each half has tests at the data, rendering and served-page levels. The open-run Warning is gone from the backlog and the ten-run Suggestion is kept.
+- The change follows the approved plan file by file. The commit order puts the tests before the build; that they failed first is not shown in what I was given. 591 tests pass.
+- Small fix to make: docs/viewer.md line 102 lists a missing outcome or request column as what makes the open-run line unavailable. A missing state column now does too, and a test checks it, so that line should name state as well.
+- The architect added two backlog notes beyond the plan's one: a Warning about the guessed table layout used by the queue tests, and a Suggestion about which cards each column shows being chosen in two layers. Backlog notes are not grounds to reject, and that split was in the approved plan.
+
+## What changed
+
+The home page's board has a sixth column, Queued, left of Planning. It holds the runs the factory has queued behind the run that holds the line, first in line at the top, each card starting "Place 1" (the next run), then its number, state and first 10 words of request. A queued run is in no other column, and one abandoned after queueing is in Done. The run that holds the line is now the one with no outcome and a state other than `queued`: the home page's open-run line and the `/runs` `<mark>` name it, not a run queued behind it. To see it, run `python viewer.py` with runs queued behind an open one and open http://127.0.0.1:8000/. The Queued column is leftmost, with "Place 1" on the lowest id, and the open run is in its usual column and is the run the open-run line names. Then open http://127.0.0.1:8000/runs, where only that run is marked. The factory's measured test run passed (`591 passed in 27.76s`). `docs/viewer.md` and `CHANGELOG.md` describe the change. Two things for the operator: places are counted among the ten runs `factory status --brief` gives, so a longer queue would show wrong places, and the board does not say so; and `docs/backlog.md` as it stands still carries a Warning about the guessed FR-161 schema and a Suggestion about the column split, which the approved plan did not list, and it still has no entry for the ten-run limit beyond the one the plan named. I did not change the backlog, which is the architect's.
+
+## Smells
+
+Measured by the factory and reported, never a reason a step went back: tidy them at merge or in a later tidy.
+
+- none
+
+## What the factory measured
+
+- The tests after the build, as the factory ran them (test, attempt 1): passed. The test command's last line: `591 passed in 27.76s`
+- Lines of tests this run added: 206; the codebase's budget for one run: 300, so within it.
+- Lines of tests this run removed or rewrote: 10; test files deleted: none. A test cut removes lines: none were cut only if this is 0.
+- Smells found: none.
+- Coverage: not measured on this codebase.
+
+## The tests before and after the build
+
+### Before the build
+
+```text
+...............................FFF.......F.............................. [ 12%]
+........................................................................ [ 24%]
+......................................FFFFFF............................ [ 36%]
+.........................................FF............................. [ 48%]
+........................................................................ [ 60%]
+.................................................F...................... [ 73%]
+........................................FFFFFFFFFFFFFFFFFF......FFFFFFFF [ 85%]
+..F..................................................................... [ 97%]
+...............                                                          [100%]
+=================================== FAILURES ===================================
+_ test_read_page_data_open_run_is[the_run_holding_the_line_not_a_newer_queued_run] _
+
+viewer = <module 'viewer' from '/home/twillis/.tomfactory/workspaces/111/viewer.py'>
+home = PosixPath('/tmp/pytest-of-twillis/pytest-0/test_read_page_data_open_run_i9')
+db = {'runs_ddl': "\nCREATE TABLE runs (\n    id              INTEGER PRIMARY KEY AUTOINCREMENT,\n    request         TEXT ...e': 'queued', 'outcome': None, 'ended_at': None}, {'run_id': 9, 'state': 'queued', 'outcome': None, 'ended_at': None}]}
+expected = <function no_step at 0x7d5499149e40>
+
+    @pytest.mark.parametrize("db, expected", OPEN_RUNS)
+    def test_read_page_data_open_run_is(viewer, home, db, expected):
+        if callable(db):
+            db(home)
+        else:
+            make_run_db(home, **db)
+>       assert viewer.read_page_data().open_run == expected(viewer)
+E       AssertionError: assert OpenRun(id=9,...n', step=None) == OpenRun(id=7,...n', step=None)
+E         
+E         Omitting 2 identical items, use -vv to show
+E         Differing attributes:
+E         ['id']
+E         
+E         Drill down into differing attribute id:
+E           id: 9 != 7
+E         Use -v to get more diff
+
+tests/test_viewer.py:957: AssertionError
+_ test_read_page_data_open_run_is[none_when_the_only_run_not_ended_is_queued] __
+
+viewer = <module 'viewer' from '/home/twillis/.tomfactory/workspaces/111/viewer.py'>
+home = PosixPath('/tmp/pytest-of-twillis/pytest-0/test_read_page_data_open_run_i10')
+db = {'runs_ddl': "\nCREATE TABLE runs (\n    id              INTEGER PRIMARY KEY AUTOINCREMENT,\n    request         TEXT ...ended') = (outcome IS NOT NULL))\n);\n", 'runs': [{'run_id': 8, 'state': 'queued', 'outcome': None, 'ended_at': None}]}
+expected = <function <lambda> at 0x7d549914a160>
+
+    @pytest.mark.parametrize("db, expected", OPEN_RUNS)
+    def test_read_page_data_open_run_is(viewer, home, db, expected):
+        if callable(db):
+            db(home)
+        else:
+            make_run_db(home, **db)
+>       assert viewer.read_page_data().open_run == expected(viewer)
+E       AssertionError: assert OpenRun(id=8, request='Add a page for one run', step=None) == None
+E        +  where OpenRun(id=8, request='Add a page for one run', step=None) = PageData(count=1, latest=LatestRun(outcome='', reason='all checks passed'), open_run=OpenRun(id=8, request='Add a page for one run', step=None)).open_run
+E        +    where PageData(count=1, latest=LatestRun(outcome='', reason='all checks passed'), open_run=OpenRun(id=8, request='Add a page for one run', step=None)) = <function read_page_data at 0x7d5498233b00>()
+E        +      where <function read_page_data at 0x7d5498233b00> = <module 'viewer' from '/home/twillis/.tomfactory/workspaces/111/viewer.py'>.read_page_data
+E        +  and   None = <function <lambda> at 0x7d549914a160>(<module 'viewer' from '/home/twillis/.tomfactory/workspaces/111/viewer.py'>)
+
+tests/test_viewer.py:957: AssertionError
+_ test_read_page_data_open_run_is[the_run_holding_the_line_not_a_queued_or_an_abandoned_one] _
+
+viewer = <module 'viewer' from '/home/twillis/.tomfactory/workspaces/111/viewer.py'>
+home = PosixPath('/tmp/pytest-of-twillis/pytest-0/test_read_page_data_open_run_i11')
+db = {'runs_ddl': "\nCREATE TABLE runs (\n    id              INTEGER PRIMARY KEY AUTOINCREMENT,\n    request         TEXT ...at': None}, {'run_id': 8, 'state': 'queued', 'outcome': None, 'ended_at': None}, {'run_id': 9, 'outcome': 'needs-me'}]}
+expected = <function no_step at 0x7d5499149e40>
+
+    @pytest.mark.parametrize("db, expected", OPEN_RUNS)
+    def test_read_page_data_open_run_is(viewer, home, db, expected):
+        if callable(db):
+            db(home)
+        else:
+            make_run_db(home, **db)
+>       assert viewer.read_page_data().open_run == expected(viewer)
+E       AssertionError: assert OpenRun(id=8,...n', step=None) == OpenRun(id=7,...n', step=None)
+E         
+E         Omitting 2 identical items, use -vv to show
+E         Differing attributes:
+E         ['id']
+E         
+E         Drill down into differing attribute id:
+E           id: 8 != 7
+E         Use -v to get more diff
+
+tests/test_viewer.py:957: AssertionError
+_ test_read_page_data_open_run_is_unreadable_and_the_count_kept_when_runs_has_no_state_column _
+
+viewer = <module 'viewer' from '/home/twillis/.tomfactory/workspaces/111/viewer.py'>
+home = PosixPath('/tmp/pytest-of-twillis/pytest-0/test_read_page_data_open_run_i12')
+
+    def test_read_page_data_open_run_is_unreadable_and_the_count_kept_when_runs_has_no_state_column(
+        viewer, home
+    ):
+        # Without ``state`` a queued run cannot be told from the run holding the line.
+        make_db(home, rows=2, columns=", outcome TEXT, reason TEXT, request TEXT")
+        data = viewer.read_page_data()
+        assert data[:2] == (2, viewer.LatestRun("", ""))
+>       assert data.open_run is viewer.UNREADABLE
+E       AssertionError: assert OpenRun(id=2, request='', step=None) is <Unreadable.UNREADABLE: 'unreadable'>
+E        +  where OpenRun(id=2, request='', step=None) = PageData(count=2, latest=LatestRun(outcome='', reason=''), open_run=OpenRun(id=2, request='', step=None)).open_run
+E        +  and   <Unreadable.UNREADABLE: 'unreadable'> = <module 'viewer' from '/home/twillis/.tomfactory/workspaces/111/viewer.py'>.UNREADABLE
+
+tests/test_viewer.py:1001: AssertionError
+________________ test_run_summary_holds_the_line_when[working] _________________
+
+viewer = <module 'viewer' from '/home/twillis/.tomfactory/workspaces/111/viewer.py'>
+state = 'working', outcome = '', expected = True
+
+    @pytest.mark.parametrize(
+        "state, outcome, expected",
+        [
+            ("working", "", True),
+            ("planning", "", True),
+            ("", "", True),
+            ("queued", "", False),
+            ("queued", "needs-me", False),
+            ("ended", "accepted", False),
+        ],
+        i
+… 828 lines left out …
+2>\n<div id="board">\n<section class="board-column" id="column-queued">\n<h3>Queued <span class="column-c...-done">\n<h3>Done <span class="column-count">0</span></h3>\n<p class="no-cards">Nothing here</p>\n</section>\n</div>\n' in '<!doctype html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n<title>tomfactory viewer</title>\n<style>\n:root {..."runs-link" href="/runs">All runs</a></p>\n<p>Runs recorded: <strong id="run-count">3</strong></p>\n</body>\n</html>\n'
+E        +  where '<h2>Board</h2>\n<div id="board">\n<section class="board-column" id="column-queued">\n<h3>Queued <span class="column-c...-done">\n<h3>Done <span class="column-count">0</span></h3>\n<p class="no-cards">Nothing here</p>\n</section>\n</div>\n' = board(building=['<li class="card" id="card-9"><a href="/runs/9">Run 9</a> <span class="card-status" data-status="working">working</span> <span class="card-request">Add a page for one run</span></li>\n'])
+
+tests/test_viewer.py:3034: AssertionError
+_________ test_render_page_draws_queued_runs_in_line_with_their_places _________
+
+viewer = <module 'viewer' from '/home/twillis/.tomfactory/workspaces/111/viewer.py'>
+
+    def test_render_page_draws_queued_runs_in_line_with_their_places(viewer):
+        cards = (
+            *(card(viewer, n, "queued", stages=TO_COME) for n in (14, 13, 12)),
+            card(viewer, 11, stages=at_stage("build", "building")),
+            card(viewer, 10, "ended", "accepted"),
+        )
+        page = viewer.render_page(viewer.PageData(3, None, None), cards)
+        expected = board(
+            queued=[card_item(n, "queued", place=p) for p, n in ((1, 12), (2, 13), (3, 14))],
+            building=[card_item(11, "working", "at build")],
+            done=[card_item(10, "accepted")],
+        )
+>       assert page == document(
+            "tomfactory viewer", "Hello from the factory", expected + RUNS_LINK_LINE + COUNT_3
+        )
+E       assert '<!doctype ht...y>\n</html>\n' == '<!doctype ht...y>\n</html>\n'
+E         
+E         Skipping 17183 identical leading characters in diff, use -v to show
+E         - d="column-queued">
+E         + d="column-planning">
+E         + <h3>Planning <span class="column-count">0</span></h3>
+E         + <p class="no-cards">Nothing here</p>
+E         + </section>...
+E         
+E         ...Full output truncated, use '-vv' to show
+
+tests/test_viewer.py:3049: AssertionError
+___________ test_a_queued_card_shows_of_its_request[markup_escaped] ____________
+
+viewer = <module 'viewer' from '/home/twillis/.tomfactory/workspaces/111/viewer.py'>
+request_text = '<u>&"\'', shown = '&lt;u&gt;&amp;&quot;&#x27;'
+
+    @pytest.mark.parametrize(
+        "request_text, shown",
+        [(NASTY_NAME, html.escape(NASTY_NAME)), (LONG_REQUEST, TEN_WORDS + "…")],
+        ids=["markup_escaped", "only_the_first_ten_words"],
+    )
+    def test_a_queued_card_shows_of_its_request(viewer, request_text, shown):
+        queued = card(viewer, 9, "queued", request=request_text, stages=TO_COME)
+        page = viewer.render_page(viewer.PageData(3, None, None), (queued,))
+>       assert board(queued=[card_item(9, "queued", request=shown, place=1)]) in page
+E       assert '<h2>Board</h2>\n<div id="board">\n<section class="board-column" id="column-queued">\n<h3>Queued <span class="column-c...-done">\n<h3>Done <span class="column-count">0</span></h3>\n<p class="no-cards">Nothing here</p>\n</section>\n</div>\n' in '<!doctype html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n<title>tomfactory viewer</title>\n<style>\n:root {..."runs-link" href="/runs">All runs</a></p>\n<p>Runs recorded: <strong id="run-count">3</strong></p>\n</body>\n</html>\n'
+E        +  where '<h2>Board</h2>\n<div id="board">\n<section class="board-column" id="column-queued">\n<h3>Queued <span class="column-c...-done">\n<h3>Done <span class="column-count">0</span></h3>\n<p class="no-cards">Nothing here</p>\n</section>\n</div>\n' = board(queued=['<li class="card" id="card-9"><span class="card-place">Place 1</span> <a href="/runs/9">Run 9</a> <span class="card-status" data-status="queued">queued</span> <span class="card-request">&lt;u&gt;&amp;&quot;&#x27;</span></li>\n'])
+
+tests/test_viewer.py:3062: AssertionError
+______ test_a_queued_card_shows_of_its_request[only_the_first_ten_words] _______
+
+viewer = <module 'viewer' from '/home/twillis/.tomfactory/workspaces/111/viewer.py'>
+request_text = 'one two three four five six seven eight nine ten eleven twelve thirteen'
+shown = 'one two three four five six seven eight nine ten…'
+
+    @pytest.mark.parametrize(
+        "request_text, shown",
+        [(NASTY_NAME, html.escape(NASTY_NAME)), (LONG_REQUEST, TEN_WORDS + "…")],
+        ids=["markup_escaped", "only_the_first_ten_words"],
+    )
+    def test_a_queued_card_shows_of_its_request(viewer, request_text, shown):
+        queued = card(viewer, 9, "queued", request=request_text, stages=TO_COME)
+        page = viewer.render_page(viewer.PageData(3, None, None), (queued,))
+>       assert board(queued=[card_item(9, "queued", request=shown, place=1)]) in page
+E       assert '<h2>Board</h2>\n<div id="board">\n<section class="board-column" id="column-queued">\n<h3>Queued <span class="column-c...-done">\n<h3>Done <span class="column-count">0</span></h3>\n<p class="no-cards">Nothing here</p>\n</section>\n</div>\n' in '<!doctype html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n<title>tomfactory viewer</title>\n<style>\n:root {..."runs-link" href="/runs">All runs</a></p>\n<p>Runs recorded: <strong id="run-count">3</strong></p>\n</body>\n</html>\n'
+E        +  where '<h2>Board</h2>\n<div id="board">\n<section class="board-column" id="column-queued">\n<h3>Queued <span class="column-c...-done">\n<h3>Done <span class="column-count">0</span></h3>\n<p class="no-cards">Nothing here</p>\n</section>\n</div>\n' = board(queued=['<li class="card" id="card-9"><span class="card-place">Place 1</span> <a href="/runs/9">Run 9</a> <span class="card-s...tus="queued">queued</span> <span class="card-request">one two three four five six seven eight nine ten…</span></li>\n'])
+
+tests/test_viewer.py:3062: AssertionError
+____ test_the_done_column_shows_only_the_newest_runs_and_links_to_all_runs _____
+
+viewer = <module 'viewer' from '/home/twillis/.tomfactory/workspaces/111/viewer.py'>
+
+    def test_the_done_column_shows_only_the_newest_runs_and_links_to_all_runs(viewer):
+        ended = [card(viewer, n, "ended", "accepted") for n in range(20, 10, -1)]
+        page = viewer.render_page(viewer.PageData(3, None, None), tuple(ended))
+        newest = [card_item(n, "accepted") for n in range(20, 20 - viewer.DONE_SHOWN, -1)]
+        more = '<p class="more-cards"><a href="/runs">All runs</a></p>\n'
+>       assert board(done=newest, more=more) in page
+E       assert '<h2>Board</h2>\n<div id="board">\n<section class="board-column" id="column-queued">\n<h3>Queued <span class="column-c...dd a page for one run</span></li>\n</ol>\n<p class="more-cards"><a href="/runs">All runs</a></p>\n</section>\n</div>\n' in '<!doctype html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n<title>tomfactory viewer</title>\n<style>\n:root {..."runs-link" href="/runs">All runs</a></p>\n<p>Runs recorded: <strong id="run-count">3</strong></p>\n</body>\n</html>\n'
+E        +  where '<h2>Board</h2>\n<div id="board">\n<section class="board-column" id="column-queued">\n<h3>Queued <span class="column-c...dd a page for one run</span></li>\n</ol>\n<p class="more-cards"><a href="/runs">All runs</a></p>\n</section>\n</div>\n' = board(done=['<li class="card" id="card-20"><a href="/runs/20">Run 20</a> <span class="card-status" data-status="accepted">accepte...="card-status" data-status="accepted">accepted</span> <span class="card-request">Add a page for one run</span></li>\n'], more='<p class="more-cards"><a href="/runs">All runs</a></p>\n')
+
+tests/test_viewer.py:3070: AssertionError
+_ test_get_home_draws_the_runs_queued_behind_the_open_one_in_line_from_the_factory _
+
+home = PosixPath('/tmp/pytest-of-twillis/pytest-0/test_get_home_draws_the_runs_q0')
+port = 33307, factory = <test_viewer.FakeFactory object at 0x7d5498323470>
+
+    def test_get_home_draws_the_runs_queued_behind_the_open_one_in_line_from_the_factory(
+        home, port, factory
+    ):
+        statuses(
+            factory,
+            status_view(9, "queued", stages=TO_COME),
+            status_view(8, "queued", stages=TO_COME),
+            status_view(7, "awaiting_approval", stages=WAITING_FOR_APPROVAL),
+        )
+        home_page = fetch(port)[2].decode("utf-8")
+    
+        assert (
+            card_item(8, "queued", place=1) + card_item(9, "queued", place=2)
+>       ) in board_column(home_page, "queued")
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/test_viewer.py:3122: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+page = '<!doctype html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n<title>tomfactory viewer</title>\n<style>\n:root {...run-unavailable">Latest run unavailable: could not read outcome and reason from the runs table</p>\n</body>\n</html>\n'
+key = 'queued'
+
+    def board_column(page, key):
+        """The inside of one column of the board on ``page``."""
+        found = re.search(
+            rf'<section class="board-column" id="column-{key}">\n(.*?)</section>\n', page, re.S
+        )
+>       assert found, f"no {key} column on the page"
+E       AssertionError: no queued column on the page
+E       assert None
+
+tests/test_viewer.py:3105: AssertionError
+----------------------------- Captured stderr call -----------------------------
+127.0.0.1 - - [26/Nov/2026 21:55:40] "GET / HTTP/1.1" 200 -
+=========================== short test summary info ============================
+FAILED tests/test_viewer.py::test_read_page_data_open_run_is[the_run_holding_the_line_not_a_newer_queued_run]
+FAILED tests/test_viewer.py::test_read_page_data_open_run_is[none_when_the_only_run_not_ended_is_queued]
+FAILED tests/test_viewer.py::test_read_page_data_open_run_is[the_run_holding_the_line_not_a_queued_or_an_abandoned_one]
+FAILED tests/test_viewer.py::test_read_page_data_open_run_is_unreadable_and_the_count_kept_when_runs_has_no_state_column
+FAILED tests/test_viewer.py::test_run_summary_holds_the_line_when[working] - ...
+FAILED tests/test_viewer.py::test_run_summary_holds_the_line_when[planning]
+FAILED tests/test_viewer.py::test_run_summary_holds_the_line_when[no_state_read]
+FAILED tests/test_viewer.py::test_run_summary_holds_the_line_when[queued] - A...
+FAILED tests/test_viewer.py::test_run_summary_holds_the_line_when[queued_then_abandoned]
+FAILED tests/test_viewer.py::test_run_summary_holds_the_line_when[ended] - At...
+FAILED tests/test_viewer.py::test_render_runs_page_shows_the_exact_row_of[a_queued_run_is_not_marked]
+FAILED tests/test_viewer.py::test_render_runs_page_marks_only_the_run_that_holds_the_line
+FAILED tests/test_viewer.py::test_get_home_and_get_runs_name_the_run_holding_the_line_not_the_one_queued_behind_it
+FAILED tests/test_viewer.py::test_a_card_is_in_the_column_of[planning] - Attr...
+FAILED tests/test_viewer.py::test_a_card_is_in_the_column_of[waiting_for_approval]
+FAILED tests/test_viewer.py::test_a_card_is_in_the_column_of[a_question_for_you]
+FAILED tests/test_viewer.py::test_a_card_is_in_the_column_of[building] - Attr...
+FAILED tests/test_viewer.py::test_a_card_is_in_the_column_of[reviewing] - Att...
+FAILED tests/test_viewer.py::test_a_card_is_in_the_column_of[ended] - Attribu...
+FAILED tests/test_viewer.py::test_a_card_is_in_the_column_of[planning_with_no_stages]
+FAILED tests/test_viewer.py::test_a_card_is_in_the_column_of[working_with_no_stages]
+FAILED tests/test_viewer.py::test_a_card_is_in_the_column_of[queued] - Assert...
+FAILED tests/test_viewer.py::test_a_card_is_in_the_column_of[queued_with_no_stages]
+FAILED tests/test_viewer.py::test_a_card_is_in_the_column_of[queued_whatever_stage_is_current]
+FAILED tests/test_viewer.py::test_a_card_is_in_the_column_of[queued_then_abandoned]
+FAILED tests/test_viewer.py::test_a_card_is_in_the_column_of[queued_state_with_an_outcome]
+FAILED tests/test_viewer.py::test_in_line_gives[nothing_for_no_cards] - Attri...
+FAILED tests/test_viewer.py::test_in_line_gives[nothing_when_none_is_queued]
+FAILED tests/test_viewer.py::test_in_line_gives[the_one_queued_run] - Attribu...
+FAILED tests/test_viewer.py::test_in_line_gives[the_lowest_id_first_among_open_and_ended_runs]
+FAILED tests/test_viewer.py::test_in_line_gives[not_a_queued_run_that_has_ended]
+FAILED tests/test_viewer.py::test_render_page_draws_the_board_under_the_open_run_one_card_per_run_in_its_column
+FAILED tests/test_viewer.py::test_a_working_card_says[the_step_it_is_at] - as...
+FAILED tests/test_viewer.py::test_a_working_card_says[markup_in_the_step_name_escaped]
+FAILED tests/test_viewer.py::test_a_working_card_says[nothing_with_no_stages]
+FAILED tests/test_viewer.py::test_render_page_draws_queued_runs_in_line_with_their_places
+FAILED tests/test_viewer.py::test_a_queued_card_shows_of_its_request[markup_escaped]
+FAILED tests/test_viewer.py::test_a_queued_card_shows_of_its_request[only_the_first_ten_words]
+FAILED tests/test_viewer.py::test_the_done_column_shows_only_the_newest_runs_and_links_to_all_runs
+FAILED tests/test_viewer.py::test_get_home_draws_the_runs_queued_behind_the_open_one_in_line_from_the_factory
+40 failed, 551 passed in 29.54s
+```
+
+### After the build
+
+```text
+........................................................................ [ 12%]
+........................................................................ [ 24%]
+........................................................................ [ 36%]
+........................................................................ [ 48%]
+........................................................................ [ 60%]
+........................................................................ [ 73%]
+........................................................................ [ 85%]
+........................................................................ [ 97%]
+...............                                                          [100%]
+591 passed in 27.76s
+```
+
+## Time and cost
+
+| Step | Attempt | Model | Outcome | Minutes | Cost |
+|------|---------|-------|---------|---------|------|
+| plan | 1 | standard | passed | 1.9 | $0.84 |
+| plan | 2 | standard | passed | 2.2 | $0.72 |
+| baseline | 1 | - | passed | 0.5 | $0.00 |
+| write_tests | 1 | standard | passed | 2.5 | $1.18 |
+| red | 1 | - | passed | 0.5 | $0.00 |
+| build | 1 | standard | passed | 1.0 | $0.43 |
+| test | 1 | - | passed | 0.5 | $0.00 |
+| architecture_review | 1 | standard | passed | 1.0 | $0.50 |
+| document | 1 | light | passed | 0.7 | $0.02 |
+| review | 1 | standard | passed | 0.8 | $0.41 |
+| finish | 1 | - | passed | 0.0 | $0.00 |
+
+Total: 11.4 minutes of steps, $4.09.
+Waiting for the operator, and between steps: 3.9 minutes.
+
+## Commits on the run's branch
+
+- `1470428 Plan: the board's queued lane, and the open run is the one holding the…`
+- `155dcb7 Tests: The tests cover the run that holds the line: the home page's…`
+- `cf6d1b1 Build: Built the queued lane in viewer.py. A rule for the run that…`
+- `966f370 Backlog: A clean, well-placed change: the rule for the run holding the…`
+- `2d6cafc Docs: The home page's board has a sixth column, Queued, left of…`
