@@ -112,6 +112,7 @@ ENDED = "2026-11-18T21:07:12Z"  # 3m 7s after CREATED
 CREATED_DT = datetime(2026, 11, 18, 21, 4, 5, tzinfo=timezone.utc)
 ENDED_DT = CREATED_DT + timedelta(seconds=187)
 CREATED_TEXT = "2026-11-18 21:04:05 UTC"
+ENDED_TEXT = "2026-11-18 21:07:12 UTC"  # ENDED_DT as the page writes it
 
 RUN_REQUEST = "Add a page for one run"
 RUN_TARGET = "/path/to/target"
@@ -517,7 +518,8 @@ NO_STEPS_LINE = '<p id="no-steps">No steps recorded yet</p>\n'
 STEPS_TABLE_OPEN = (
     '<table id="steps">\n'
     "<thead>\n"
-    "<tr><th>Name</th><th>Persona</th><th>Attempt</th><th>Duration</th>"
+    "<tr><th>Name</th><th>Persona</th><th>Attempt</th><th>Started</th><th>Ended</th>"
+    "<th>Duration</th>"
     "<th>Result</th><th>Checks</th></tr>\n"
     "</thead>\n"
     "<tbody>\n"
@@ -606,7 +608,7 @@ def run_facts(
 
 def step_row(
     step_id, name="test", persona="tester", attempt=1, duration="3m 7s",
-    result="passed", checks="", run_id=7,
+    result="passed", checks="", run_id=7, started=CREATED_TEXT, ended=ENDED_TEXT,
 ):  # fmt: skip
     """The table line the run page shows for one step; the texts are already escaped."""
     return (
@@ -614,6 +616,8 @@ def step_row(
         f'<td class="step-name"><a href="/runs/{run_id}/steps/{step_id}">{name}</a></td>'
         f'<td class="step-persona">{persona}</td>'
         f'<td class="step-attempt">{attempt}</td>'
+        f'<td class="step-started">{started}</td>'
+        f'<td class="step-ended">{ended}</td>'
         f'<td class="step-duration">{duration}</td>'
         f'<td class="step-result" data-result="{result}">{result}</td>'
         f'<td class="step-checks">{checks}</td>'
@@ -2090,7 +2094,7 @@ def test_render_run_page_labels_the_status_and_gives_the_reason_by_the_outcome(
 
 
 LIVE_FACTS = run_facts(label="State", status="working", reason=None)
-SO_FAR = {"duration": "3m 7s so far", "result": "not finished"}
+SO_FAR = {"duration": "3m 7s so far", "result": "not finished", "ended": ""}
 
 # The steps of a run that has not ended, read 3m 7s after each step started, and the
 # lines that follow the facts of the run.
@@ -2105,7 +2109,9 @@ LIVE_RUN_DOCUMENTS = [
         lambda v: [step_summary(v, **UNFINISHED, started_at=None)],
         current_step_line(duration="unknown")
         + STEPS_TABLE_OPEN
-        + step_row(12, duration="unknown", result="not finished")
+        + step_row(
+            12, duration="unknown", result="not finished", started="unknown", ended=""
+        )
         + TABLE_CLOSE,
         id="an_unfinished_step_with_no_start_time_running_for_unknown",
     ),
@@ -2168,18 +2174,25 @@ STEP_ROWS = [
     pytest.param(failed_step, FAILED_STEP_ROW, id="a_failed_step"),
     pytest.param(
         lambda viewer: step_summary(viewer, **UNFINISHED),
-        step_row(12, duration="3m 7s so far", result="not finished"),
-        id="a_step_not_yet_finished_says_so_far",
+        step_row(12, **SO_FAR),
+        id="a_step_not_yet_finished_shows_its_start_no_end_and_says_so_far",
     ),
     pytest.param(
         lambda viewer: step_summary(viewer, passed=False, ended_at=None),
-        step_row(12, duration="unknown", result="failed"),
-        id="a_finished_step_without_ended_at_has_unknown_duration",
+        step_row(12, duration="unknown", result="failed", ended="unknown"),
+        id="a_finished_step_without_ended_at_has_unknown_end_and_duration",
     ),
     pytest.param(
         lambda viewer: step_summary(viewer, **UNFINISHED, started_at=None),
-        step_row(12, duration="unknown", result="not finished"),
-        id="an_unknown_unfinished_duration_does_not_say_so_far",
+        step_row(
+            12, duration="unknown", result="not finished", started="unknown", ended=""
+        ),
+        id="an_unfinished_step_without_started_at_has_unknown_start_and_no_end",
+    ),
+    pytest.param(
+        lambda viewer: step_summary(viewer, started_at=None),
+        step_row(12, duration="unknown", started="unknown"),
+        id="a_finished_step_without_started_at_still_shows_its_end",
     ),
     pytest.param(
         lambda viewer: step_summary(viewer, checks=viewer.UNREADABLE),
@@ -2409,6 +2422,7 @@ def test_get_answers_200_with_the_page_rendered_from_what_was_read(
     assert status == 200
     assert headers["Content-Type"].replace(" ", "").lower() == "text/html;charset=utf-8"
     assert int(headers["Content-Length"]) == len(body)
+    assert headers.get_all("Cache-Control") == ["no-store"]
     assert len(body) > len(body.decode("utf-8"))
     assert body.decode("utf-8") == page(viewer)
 
@@ -2417,8 +2431,9 @@ def test_get_answers_200_with_the_page_rendered_from_what_was_read(
 def test_get_answers_200_with_the_unavailable_page_when_there_is_no_database(
     viewer, home, port, path, page
 ):
-    status, _, body = fetch(port, path)
+    status, headers, body = fetch(port, path)
     assert status == 200
+    assert headers.get_all("Cache-Control") == ["no-store"]
     assert "unavailable" in body.decode("utf-8")
     assert body.decode("utf-8") == page(viewer)
 
@@ -2579,6 +2594,24 @@ def test_post_to_root_is_not_implemented(home, port):
     make_db(home, rows=3)
     status, _, _ = fetch(port, "/", method="POST")
     assert status == 501
+
+
+@pytest.mark.parametrize(
+    "method, path, status",
+    [
+        pytest.param("GET", "/runs/99", 404, id="a_run_not_found"),
+        pytest.param("GET", "/runs/7/steps/99", 404, id="a_step_not_found"),
+        pytest.param("GET", "/runs/8/steps/1", 404, id="a_step_under_another_run"),
+        pytest.param("GET", "/nope", 404, id="an_unserved_path"),
+        pytest.param("POST", "/", 501, id="a_post"),
+        pytest.param("HEAD", "/", 501, id="a_head"),
+    ],
+)  # fmt: skip
+def test_every_refusal_is_marked_no_store(home, port, method, path, status):
+    make_run_db(home, **TWO_RUNS)  # runs 7 and 8; step 1 is of run 7, step 2 of run 8
+    answered, headers, _ = fetch(port, path, method=method)
+    assert answered == status
+    assert headers.get_all("Cache-Control") == ["no-store"]
 
 
 def test_server_still_serves_root_after_a_404(home, port):
