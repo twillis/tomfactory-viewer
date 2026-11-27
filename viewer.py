@@ -2,9 +2,9 @@
 
 Serves four pages. The home page, at ``/``, says hello and shows how many runs
 the factory has recorded, plus the outcome and reason of the most recent run;
-if a run has not ended it shows that run first: its id, the first words of its
-request and the step it is on now. The runs page, at ``/runs``, lists every
-run, newest first, and marks the one that has not ended. The run page, at
+it shows first the run that holds the line, not ended and not queued: its id, the
+first words of its request and the step it is on now. The runs page, at ``/runs``,
+lists every run, newest first, and marks the run that holds the line. The run page, at
 ``/runs/<id>``, shows one run, its steps and its latest activity, the 20 newest
 events of the run; until the run has ended it also says which step the run is on
 now and reloads itself every 5 seconds. The step page, at
@@ -12,7 +12,7 @@ now and reloads itself every 5 seconds. The step page, at
 it produced, its checks and its events. Uses only the Python standard library.
 
 The home page also draws a board, one card per recent run in a column by stage
-group, and the run page a pipeline strip, the run's stages left to right. Both come
+group, queued runs in line, first in line first, and the run page a pipeline strip, the run's stages left to right. Both come
 from the stages the factory publishes, through its own command line (``factory
 status --brief --read-only`` and ``factory show <id> --json --read-only``), not
 from the database: the viewer keeps no copy of the factory's step tables, and the
@@ -59,6 +59,17 @@ def _ended(outcome: str) -> bool:
     return outcome != ""
 
 
+# The run that holds the line: not ended, and not queued behind it (the factory's
+# FR-161). Change the rule here, in both forms.
+QUEUED = "queued"  # the state of a run waiting its turn
+_HOLDS_LINE_SQL = f"({_NOT_ENDED_SQL}) AND state IS NOT 'queued'"  # a WHERE condition on ``runs``
+
+
+def _holds_line(state: str, outcome: str) -> bool:
+    """Whether a run with this state and outcome, as read, holds the line."""
+    return not _ended(outcome) and state != QUEUED
+
+
 class LatestRun(NamedTuple):
     """What the page knows about the most recent run."""
 
@@ -94,6 +105,11 @@ class RunSummary(NamedTuple):
     def ended(self) -> bool:
         """Whether the run has ended: it has an outcome."""
         return _ended(self.outcome)
+
+    @property
+    def holds_line(self) -> bool:
+        """Whether this run holds the line: not ended and not queued."""
+        return _holds_line(self.state, self.outcome)
 
     @property
     def status(self) -> str:
@@ -164,7 +180,7 @@ def _step_now(newest: StepSummary | None) -> StepSummary | None:
 
 
 class OpenRun(NamedTuple):
-    """What the home page knows about the run that has not ended."""
+    """What the home page knows about the run that holds the line."""
 
     id: int
     request: str  # the full text
@@ -176,7 +192,7 @@ class PageData(NamedTuple):
 
     count: int | Unreadable  # number of rows in ``runs``
     latest: LatestRun | None | Unreadable  # None only when ``runs`` has no rows
-    open_run: OpenRun | None | Unreadable = None  # None only when no run is without an outcome
+    open_run: OpenRun | None | Unreadable = None  # None only when no run holds the line
 
 
 class RunDetail(NamedTuple):
@@ -377,7 +393,7 @@ def read_page_data() -> PageData:
     facts are read inside one read transaction, so they describe the same moment. A
     fact that could not be read is ``UNREADABLE``; ``latest`` is None only when the
     ``runs`` table was read and has no rows, ``open_run`` only when it was read and
-    every run has an outcome. The open run's step is None if its steps could not
+    no run holds the line. The open run's step is None if its steps could not
     be read, as on the run page.
     """
     try:
@@ -408,7 +424,7 @@ def read_page_data() -> PageData:
         open_run: OpenRun | None | Unreadable
         try:
             row = conn.execute(
-                f"SELECT id, request FROM runs WHERE {_NOT_ENDED_SQL} "
+                f"SELECT id, request FROM runs WHERE {_HOLDS_LINE_SQL} "
                 "ORDER BY id DESC LIMIT 1"
             ).fetchone()
         except sqlite3.Error:
@@ -624,15 +640,24 @@ class Card(NamedTuple):
 
     @property
     def column(self) -> str:
-        """The board's column: done once ended; waiting whenever it waits for the
-        operator, a question included; otherwise the group of the stage it is at."""
+        """The board's column: done once ended; queued while it waits its turn;
+        waiting whenever it waits for the operator, a question included; otherwise
+        the group of the stage it is at."""
         if self.ended:
             return "done"
+        if self.state == QUEUED:
+            return "queued"
         if self.state == "awaiting_approval":
             return "waiting"
         if self.current is not None:
             return self.current.group
         return "planning" if self.state == "planning" else "building"
+
+
+def in_line(cards: tuple[Card, ...]) -> tuple[Card, ...]:
+    """The queued runs among ``cards``, first in line first: the lowest id is next."""
+    queued = [card for card in cards if card.column == "queued"]
+    return tuple(sorted(queued, key=lambda card: card.id))
 
 
 def _card(run) -> Card | Unreadable:
@@ -790,6 +815,8 @@ table#runs th:nth-child(5), table#steps th:nth-child(3), table#steps th:nth-chil
 [data-status="needs-me"]::before { content: "!"; }
 [data-status="inconclusive"] { color: var(--neutral); }
 [data-status="inconclusive"]::before { content: "?"; }
+[data-status="queued"] { color: var(--neutral); }
+[data-status="queued"]::before { content: "\\25cb"; }
 [data-status="planning"], [data-status="awaiting_approval"], [data-status="working"],
 [data-result="not finished"] { color: var(--live); }
 [data-status="planning"]::before, [data-status="awaiting_approval"]::before,
@@ -1012,6 +1039,9 @@ html:has(.readable:target) { overflow: hidden; }
   border-radius: 4px; line-height: 1.35; overflow-wrap: anywhere;
 }
 .card > a { font-family: var(--mono); font-size: var(--fs-sm); font-weight: 650; }
+.card-place {
+  font-family: var(--mono); font-size: var(--fs-xs); color: var(--muted); margin-right: 0.25rem;
+}
 .card-status { font-size: var(--fs-xs); margin-left: 0.25rem; }
 .card-stage { display: block; font-size: var(--fs-sm); margin-top: 0.2rem; }
 .card-request { display: block; color: var(--muted); font-size: var(--fs-sm); margin-top: 0.2rem; }
@@ -1080,7 +1110,7 @@ def _render_latest(latest: LatestRun | None | Unreadable) -> str:
 
 
 def _render_open_run(open_run: OpenRun | None | Unreadable) -> str:
-    """Return the page line for the run that has not ended; nothing if there is none."""
+    """Return the page line for the run that holds the line; nothing if there is none."""
     if open_run is None:
         return ""
     if open_run is UNREADABLE:
@@ -1096,8 +1126,10 @@ def _render_open_run(open_run: OpenRun | None | Unreadable) -> str:
 
 
 # The board's columns, left to right: each group's key, as the factory publishes it,
-# and its heading. "done" is the board's own: a run that has ended.
+# and its heading. "queued" is the factory's run state, a run waiting its turn;
+# "done" is the board's own: a run that has ended.
 BOARD_COLUMNS = (
+    ("queued", "Queued"),
     ("planning", "Planning"),
     ("waiting", "Waiting on you"),
     ("building", "Building"),
@@ -1123,15 +1155,19 @@ def _card_stage(card: Card) -> str:
     return f"at {stage.name}"
 
 
-def _render_card(card: Card) -> str:
-    """Return the board's line for one run, ending in a newline."""
+def _render_card(card: Card, place: int | None = None) -> str:
+    """Return the board's line for one run, ending in a newline; with ``place``, its
+    place in line comes first."""
+    place_line = ""
+    if place is not None:
+        place_line = f'<span class="card-place">Place {place}</span> '
     stage = _card_stage(card)
     stage_line = ""
     if stage:
         stage_line = f' <span class="card-stage">{html.escape(stage)}</span>'
     request = html.escape(_first_words(card.request))
     return (
-        f'<li class="card" id="card-{card.id}">'
+        f'<li class="card" id="card-{card.id}">{place_line}'
         f'<a href="/runs/{card.id}">Run {card.id}</a> '
         f'<span class="card-status"{_status_hook(card.status)}>'
         f"{html.escape(card.status)}</span>{stage_line} "
@@ -1139,10 +1175,10 @@ def _render_card(card: Card) -> str:
     )
 
 
-def _render_column(key: str, cards: list[Card], more: bool) -> str:
-    """Return the board's lines for one column, each ending in a newline."""
-    if cards:
-        listing = '<ol class="cards">\n' + "".join(map(_render_card, cards)) + "</ol>\n"
+def _render_column(key: str, items: list[str], more: bool) -> str:
+    """Return the board's lines for one column, from its rendered card lines."""
+    if items:
+        listing = '<ol class="cards">\n' + "".join(items) + "</ol>\n"
     else:
         listing = '<p class="no-cards">Nothing here</p>\n'
     more_line = ""
@@ -1150,7 +1186,7 @@ def _render_column(key: str, cards: list[Card], more: bool) -> str:
         more_line = '<p class="more-cards"><a href="/runs">All runs</a></p>\n'
     return (
         f'<section class="board-column" id="column-{key}">\n'
-        f'<h3>{COLUMN_NAMES[key]} <span class="column-count">{len(cards)}</span></h3>\n'
+        f'<h3>{COLUMN_NAMES[key]} <span class="column-count">{len(items)}</span></h3>\n'
         f"{listing}{more_line}</section>\n"
     )
 
@@ -1158,7 +1194,8 @@ def _render_column(key: str, cards: list[Card], more: bool) -> str:
 def _render_board(board: tuple[Card, ...] | Unreadable | None) -> str:
     """Return the page lines for the board, each ending in a newline; none if not read.
 
-    The cards come newest first, as the factory gives them; the Done column keeps the
+    The Queued column is in line order, each card with its place (1 is next). The
+    others are newest first, as the factory gives them; the Done column keeps the
     newest ``DONE_SHOWN`` and links to every run when there are more.
     """
     if board is None:
@@ -1171,9 +1208,16 @@ def _render_board(board: tuple[Card, ...] | Unreadable | None) -> str:
         )
     columns = ""
     for key, _ in BOARD_COLUMNS:
-        cards = [card for card in board if card.column == key]
-        shown = cards[:DONE_SHOWN] if key == "done" else cards
-        columns += _render_column(key, shown, more=len(shown) < len(cards))
+        if key == "queued":
+            queue = in_line(board)
+            items = [_render_card(card, place) for place, card in enumerate(queue, start=1)]
+            more = False
+        else:
+            cards = [card for card in board if card.column == key]
+            shown = cards[:DONE_SHOWN] if key == "done" else cards
+            items = [_render_card(card) for card in shown]
+            more = len(shown) < len(cards)
+        columns += _render_column(key, items, more)
     return '<h2>Board</h2>\n<div id="board">\n' + columns + "</div>\n"
 
 
@@ -1234,8 +1278,8 @@ def _render_run_row(run: RunSummary, read_at: datetime) -> str:
     if span is not None and not run.ended:
         duration += " so far"
     status = html.escape(run.status)
-    if not run.ended:
-        status = f"<mark>{status}</mark>"  # the run that has not ended stands out
+    if run.holds_line:
+        status = f"<mark>{status}</mark>"  # the run that holds the line stands out
     return (
         f'<tr id="run-{run.id}">'
         f'<td class="run-id"><a href="/runs/{run.id}">{run.id}</a></td>'
