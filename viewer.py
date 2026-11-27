@@ -329,10 +329,12 @@ class RunCost(NamedTuple):
 class Trend(NamedTuple):
     """A median over a codebase's recent accepted runs, and over the ones before them."""
 
-    recent: float | None  # median over the recent window; None if nothing to measure
-    recent_runs: int  # accepted runs measured in that window
+    recent: float | None  # median over the recent window's measured runs; None if none
+    recent_runs: int  # accepted runs in the recent window
+    recent_measured: int  # of those, the runs with a value: what the median is over
     before: float | None
     before_runs: int
+    before_measured: int
 
 
 def _median(values: list[float]) -> float | None:
@@ -340,16 +342,27 @@ def _median(values: list[float]) -> float | None:
     return statistics.median(values) if values else None
 
 
+def _measured_values(
+    window: list[RunCost], value: Callable[[RunCost], float | None]
+) -> list[float]:
+    """The values of the runs in ``window`` that have one."""
+    values = [value(run) for run in window]
+    return [measured for measured in values if measured is not None]
+
+
 def _trend(runs: tuple[RunCost, ...], value: Callable[[RunCost], float | None]) -> Trend:
     """The trend of ``value`` over the accepted ``runs`` (newest first): the newest
-    ``TREND_RUNS`` against the ``TREND_RUNS`` before them. Runs whose value is None
-    are left out of their window."""
+    ``TREND_RUNS`` against the ``TREND_RUNS`` before them. Each window counts all its
+    accepted runs. Its median is over the runs whose value is not None."""
     accepted = [run for run in runs if run.outcome == "accepted"]
     recent_window = accepted[:TREND_RUNS]
     before_window = accepted[TREND_RUNS : 2 * TREND_RUNS]
-    recent = [value(run) for run in recent_window if value(run) is not None]
-    before = [value(run) for run in before_window if value(run) is not None]
-    return Trend(_median(recent), len(recent), _median(before), len(before))
+    recent = _measured_values(recent_window, value)
+    before = _measured_values(before_window, value)
+    return Trend(
+        _median(recent), len(recent_window), len(recent),
+        _median(before), len(before_window), len(before),
+    )
 
 
 class Codebase(NamedTuple):
@@ -2303,15 +2316,27 @@ def _accepted_runs(count: int) -> str:
     return f"{count} accepted runs"
 
 
-def _trend_sentence(label: str, trend: Trend) -> str:
-    """Return the sentence that says a trend in words."""
+def _measured_note(runs: int, measured: int, valued: str) -> str:
+    """Return e.g. " (9 with lines of code changed)" when only some of a window's
+    runs were measured, and "" when all were."""
+    if measured == runs:
+        return ""
+    return f" ({measured} {valued})"
+
+
+def _trend_sentence(label: str, trend: Trend, valued: str) -> str:
+    """Return the sentence that says a trend in words. ``valued`` says what a run
+    needs before it is measured, e.g. "with lines of code changed"."""
     if trend.recent is None:
         return f"{label}: nothing to measure yet."
-    recent = f"{_money(trend.recent)} over the last {_accepted_runs(trend.recent_runs)}"
+    recent_runs = _accepted_runs(trend.recent_runs)
+    recent_note = _measured_note(trend.recent_runs, trend.recent_measured, valued)
+    recent = f"{_money(trend.recent)} over the last {recent_runs}{recent_note}"
     if trend.before is None:
         return f"{label}: {recent}; nothing earlier to compare with."
     change = _change_words(trend.recent, trend.before)
-    before = f"{_money(trend.before)} over the {trend.before_runs} before them"
+    before_note = _measured_note(trend.before_runs, trend.before_measured, valued)
+    before = f"{_money(trend.before)} over the {trend.before_runs} before them{before_note}"
     return f"{label}: {recent}, against {before}: {change}."
 
 
@@ -2350,8 +2375,11 @@ def _render_cost_row(run: RunCost) -> str:
 def _render_codebase(codebase: Codebase) -> str:
     """Return the Costs page's section for one codebase: its trend, then its runs."""
     trends = (
-        _trend_sentence("Median cost per run", codebase.cost_trend),
-        _trend_sentence("Median cost per 100 lines of code", codebase.per_100_trend),
+        _trend_sentence("Median cost per run", codebase.cost_trend, "with a cost"),
+        _trend_sentence(
+            "Median cost per 100 lines of code", codebase.per_100_trend,
+            "with lines of code changed",
+        ),
     )
     headings = "".join(f"<th>{heading}</th>" for heading in COST_HEADINGS) + "".join(
         f'<th class="num">{heading}</th>' for heading in COST_NUM_HEADINGS
