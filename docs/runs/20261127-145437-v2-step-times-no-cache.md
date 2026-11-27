@@ -1,6 +1,6 @@
-# Run 116
+# Run 116: accepted
 
-*A change run, started 2026-11-27 14:54 UTC.*
+*A change run, started 2026-11-27 14:54 UTC, took 60m 43s, an estimated $1.94 of agent time.*
 
 ## The request
 
@@ -123,3 +123,401 @@ Nothing outside `docs/` and `CHANGELOG.md` goes out of date.
 - Readable top to bottom: `_step_end` is a named three-line function with a plain `if`, and the header rule is one documented override instead of a header repeated at each send site.
 - Follow the language's strengths: overriding `end_headers` is how `BaseHTTPRequestHandler` is meant to be extended, and it covers the library's own `send_error` refusals with no extra code.
 - Parametrised tests: the row rule stays one `STEP_ROWS` table with one new case, and every refusal is one `(method, path, status)` table in a single test.
+
+## How it went
+
+| Step | Attempt | Result |
+|------|---------|--------|
+| plan | 1 | passed |
+| baseline | 1 | passed |
+| write_tests | 1 | passed |
+| red | 1 | passed |
+| build | 1 | passed |
+| test | 1 | passed |
+| architecture_review | 1 | passed |
+| document | 1 | passed |
+| review | 1 | passed |
+| finish | 1 | passed |
+
+**Outcome: accepted.** the tests pass and the review found the result matches the request, the plan and the ideals
+
+## The review: accept
+
+- The run page's steps table now has Started and Ended columns between Attempt and Duration. Both use _format_time as the activity table does, so the times are in UTC. A running step shows its start and an empty Ended cell, which is what the request asked.
+- Every response now carries Cache-Control: no-store through a single end_headers override in _Handler. Pages, the viewer's own 404s and the library's 404 and 501 refusals all pass through it.
+- The tests check that the header appears exactly once on all four pages with and without a query string, on the unavailable page, and on six refusals (three not-found cases, an unserved path, POST and HEAD). The steps-table cases cover a passed step, a failed step, a running step, and steps with no readable start or end.
+- The change follows the plan item by item, including the helper's place and name, the header row, the stylesheet edits and Duration's right-alignment moving from column 4 to 6, the test tables and the doc sections.
+- The step page still shows no Started or Ended. The plan named this as an assumption, and the backlog and docs record it.
+- Replies to request lines with no HTTP version get no headers from the server library, so they cannot carry the header. The plan named this, the CHANGELOG records it, and it does not fall short of the request.
+- The test run reports 598 passed. I accepted from reading the code and ran nothing myself.
+
+## What changed
+
+The run page's steps table has two new columns, Started and Ended, between Attempt and Duration, in UTC as the other times are. Ended is empty while a step is still running, and shows "unknown" when a finished step's end time cannot be read; Started shows "unknown" when its start time cannot be read. Every response the viewer sends, including the 404 and 501 refusals and the unavailable pages, now carries `Cache-Control: no-store`, so reloads, back and forward, reopened tabs and the run page's refresh fetch the current state. docs/viewer.md gained a "The steps table" section and a Limits bullet with a curl check for the header. The CHANGELOG has one entry under Changed. Two things the operator should know: the step page does not show Started or Ended yet (recorded in docs/backlog.md by the architect), and a malformed request line with no HTTP version gets no headers from the server library, so it is not covered by the header.
+
+## Smells
+
+Measured by the factory and reported, never a reason a step went back: tidy them at merge or in a later tidy.
+
+- none
+
+## What the factory measured
+
+- The tests after the build, as the factory ran them (test, attempt 1): passed. The test command's last line: `598 passed in 30.57s`
+- Lines of tests this run added: 44; the codebase's budget for one run: 300, so within it.
+- Lines of tests this run removed or rewrote: 11; test files deleted: none. A test cut removes lines: none were cut only if this is 0.
+- Smells found: none.
+- Coverage: not measured on this codebase.
+
+## The tests before and after the build
+
+### Before the build
+
+```text
+........................................................................ [ 12%]
+........................................................................ [ 24%]
+.........................F.............................................. [ 36%]
+........................................................................ [ 48%]
+....................................................F..F...........FFFF. [ 60%]
+....FFFFFFFF.......................FFFFFFFFFFFF......................... [ 72%]
+...........FFFFFF....................................................... [ 84%]
+........................................................................ [ 96%]
+......................                                                   [100%]
+=================================== FAILURES ===================================
+______ test_rendering_does_not_open_the_database_or_look_up_its_path[run] ______
+
+viewer = <module 'viewer' from '/home/twillis/.tomfactory/workspaces/116/viewer.py'>
+home = PosixPath('/tmp/pytest-of-twillis/pytest-0/test_rendering_does_not_open_t6')
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x72d043023700>
+render = <function <lambda> at 0x72d043077e20>, forbid_db_path = True
+shown = '<dl id="run">\n<dt>Request</dt><dd id="run-request" class="markdown"><p>given by the caller</p>\n</dd>\n<dt>Target</d..."step-duration">3m 7s</td><td class="step-result" data-result="passed">passed</td><td class="step-checks"></td></tr>\n'
+
+    @pytest.mark.parametrize("render, forbid_db_path, shown", RENDERS_WITHOUT_THE_DATABASE)
+    def test_rendering_does_not_open_the_database_or_look_up_its_path(
+        viewer, home, monkeypatch, render, forbid_db_path, shown
+    ):
+        def forbidden(*args, **kwargs):
+            raise AssertionError("rendering must not open the database or look up its path")
+    
+        db = html.escape(str(home / "factory.db"))
+        monkeypatch.setattr(viewer.sqlite3, "connect", forbidden)
+        if forbid_db_path:
+            monkeypatch.setattr(viewer, "db_path", forbidden)
+    
+>       assert shown.format(db=db) in render(viewer)
+E       assert '<dl id="run">\n<dt>Request</dt><dd id="run-request" class="markdown"><p>given by the caller</p>\n</dd>\n<dt>Target</d..."step-duration">3m 7s</td><td class="step-result" data-result="passed">passed</td><td class="step-checks"></td></tr>\n' in '<!doctype html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n<title>Run 7 - tomfactory viewer</title>\n<style>\...</td></tr>\n</tbody>\n</table>\n<h2>Latest activity</h2>\n<p id="no-events">No events recorded</p>\n</body>\n</html>\n'
+E        +  where '<dl id="run">\n<dt>Request</dt><dd id="run-request" class="markdown"><p>given by the caller</p>\n</dd>\n<dt>Target</d..."step-duration">3m 7s</td><td class="step-result" data-result="passed">passed</td><td class="step-checks"></td></tr>\n' = <built-in method format of str object at 0x64aeb6678520>(db='/tmp/pytest-of-twillis/pytest-0/test_rendering_does_not_open_t6/factory.db')
+E        +    where <built-in method format of str object at 0x64aeb6678520> = '<dl id="run">\n<dt>Request</dt><dd id="run-request" class="markdown"><p>given by the caller</p>\n</dd>\n<dt>Target</d..."step-duration">3m 7s</td><td class="step-result" data-result="passed">passed</td><td class="step-checks"></td></tr>\n'.format
+E        +  and   '<!doctype html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n<title>Run 7 - tomfactory viewer</title>\n<style>\...</td></tr>\n</tbody>\n</table>\n<h2>Latest activity</h2>\n<p id="no-events">No events recorded</p>\n</body>\n</html>\n' = <function <lambda> at 0x72d043077e20>(<module 'viewer' from '/home/twillis/.tomfactory/workspaces/116/viewer.py'>)
+
+tests/test_viewer.py:1329: AssertionError
+__ test_render_run_page_is_exactly_the_planned_document_for[a_run_with_steps] __
+
+viewer = <module 'viewer' from '/home/twillis/.tomfactory/workspaces/116/viewer.py'>
+render = <function <lambda> at 0x72d043071f80>, heading = 'Run 7'
+body = '<dl id="run">\n<dt>Request</dt><dd id="run-request" class="markdown"><p>Add a page for one run</p>\n</dd>\n<dt>Target...ts (failed)</span></td></tr>\n</tbody>\n</table>\n<h2>Latest activity</h2>\n<p id="no-events">No events recorded</p>\n'
+
+    @pytest.mark.parametrize("render, heading, body", RUN_DOCUMENTS)
+    def test_render_run_page_is_exactly_the_planned_document_for(
+        viewer, render, heading, body
+    ):
+>       assert render(viewer) == document(f"{heading} - tomfactory viewer", heading, body)
+E       AssertionError: assert '<!doctype ht...y>\n</html>\n' == '<!doctype ht...y>\n</html>\n'
+E         
+E         Skipping 17811 identical leading characters in diff, use -v to show
+E         - t</th><th>Started</th><th>Ended</th><th>Duration</th><th>Result</th><th>Checks</th></tr>
+E         ?  ------------------------------
+E         + t</th><th>Duration</th><th>Result</th><th>Checks</th></tr>
+E           </thead>
+E           <tbody>...
+E         
+E         ...Full output truncated, use '-vv' to show
+
+tests/test_viewer.py:2075: AssertionError
+_ test_render_run_page_is_exactly_the_planned_document_for[a_run_with_events_after_its_steps] _
+
+viewer = <module 'viewer' from '/home/twillis/.tomfactory/workspaces/116/viewer.py'>
+render = <function <lambda> at 0x72d043072160>, heading = 'Run 7'
+body = '<dl id="run">\n<dt>Request</dt><dd id="run-request" class="markdown"><p>Add a page for one run</p>\n</dd>\n<dt>Target...event-time">unknown</td><td class="event-kind">check</td><td class="event-summary">red</td></tr>\n</tbody>\n</table>\n'
+
+    @pytest.mark.parametrize("render, heading, body", RUN_DOCUMENTS)
+    def test_render_run_page_is_exactly_the_planned_document_for(
+        viewer, render, heading, body
+    ):
+>       assert render(viewer) == document(f"{heading} - tomfactory viewer", heading, body)
+E       AssertionError: assert '<!doctype ht...y>\n</html>\n' == '<!doctype ht...y>\n</html>\n'
+E         
+E         Skipping 17811 identical leading characters in diff, use -v to show
+E         - t</th><th>Started</th><th>Ended</th><th>Duration</th><th>Result</th><th>Checks</th></tr>
+E         ?  ------------------------------
+E         + t</th><th>Duration</th><th>Result</th><th>Checks</th></tr>
+E           </thead>
+E           <tbody>...
+E         
+E         ...Full output truncated, use '-vv' to show
+
+tests/test_viewer.py:2075: AssertionError
+_ test_render_run_page_of_a_run_not_ended_refreshes_every_5_seconds_and_shows[an_unfinished_newest_step_linked_with_its_time_so_far] _
+
+viewer = <module 'viewer' from '/home/twillis/.tomfactory/workspaces/116/viewer.py'>
+steps = <function <lambda> at 0x72d043072520>
+lines = '<p id="current-step">Current step: <
+… 501 lines left out …
+ody = fetch(port, path)
+        assert status == 200
+>       assert headers.get_all("Cache-Control") == ["no-store"]
+E       AssertionError: assert None == ['no-store']
+E        +  where None = get_all('Cache-Control')
+E        +    where get_all = <http.client.HTTPMessage object at 0x72d042245f90>.get_all
+
+tests/test_viewer.py:2436: AssertionError
+----------------------------- Captured stderr call -----------------------------
+127.0.0.1 - - [27/Nov/2026 10:52:13] "GET /runs/7/steps/1 HTTP/1.1" 200 -
+____________ test_every_refusal_is_marked_no_store[a_run_not_found] ____________
+
+home = PosixPath('/tmp/pytest-of-twillis/pytest-0/test_every_refusal_is_marked_n0')
+port = 45695, method = 'GET', path = '/runs/99', status = 404
+
+    @pytest.mark.parametrize(
+        "method, path, status",
+        [
+            pytest.param("GET", "/runs/99", 404, id="a_run_not_found"),
+            pytest.param("GET", "/runs/7/steps/99", 404, id="a_step_not_found"),
+            pytest.param("GET", "/runs/8/steps/1", 404, id="a_step_under_another_run"),
+            pytest.param("GET", "/nope", 404, id="an_unserved_path"),
+            pytest.param("POST", "/", 501, id="a_post"),
+            pytest.param("HEAD", "/", 501, id="a_head"),
+        ],
+    )  # fmt: skip
+    def test_every_refusal_is_marked_no_store(home, port, method, path, status):
+        make_run_db(home, **TWO_RUNS)  # runs 7 and 8; step 1 is of run 7, step 2 of run 8
+        answered, headers, _ = fetch(port, path, method=method)
+        assert answered == status
+>       assert headers.get_all("Cache-Control") == ["no-store"]
+E       AssertionError: assert None == ['no-store']
+E        +  where None = get_all('Cache-Control')
+E        +    where get_all = <http.client.HTTPMessage object at 0x72d0421e62b0>.get_all
+
+tests/test_viewer.py:2614: AssertionError
+----------------------------- Captured stderr call -----------------------------
+127.0.0.1 - - [27/Nov/2026 10:52:32] "GET /runs/99 HTTP/1.1" 404 -
+___________ test_every_refusal_is_marked_no_store[a_step_not_found] ____________
+
+home = PosixPath('/tmp/pytest-of-twillis/pytest-0/test_every_refusal_is_marked_n1')
+port = 41493, method = 'GET', path = '/runs/7/steps/99', status = 404
+
+    @pytest.mark.parametrize(
+        "method, path, status",
+        [
+            pytest.param("GET", "/runs/99", 404, id="a_run_not_found"),
+            pytest.param("GET", "/runs/7/steps/99", 404, id="a_step_not_found"),
+            pytest.param("GET", "/runs/8/steps/1", 404, id="a_step_under_another_run"),
+            pytest.param("GET", "/nope", 404, id="an_unserved_path"),
+            pytest.param("POST", "/", 501, id="a_post"),
+            pytest.param("HEAD", "/", 501, id="a_head"),
+        ],
+    )  # fmt: skip
+    def test_every_refusal_is_marked_no_store(home, port, method, path, status):
+        make_run_db(home, **TWO_RUNS)  # runs 7 and 8; step 1 is of run 7, step 2 of run 8
+        answered, headers, _ = fetch(port, path, method=method)
+        assert answered == status
+>       assert headers.get_all("Cache-Control") == ["no-store"]
+E       AssertionError: assert None == ['no-store']
+E        +  where None = get_all('Cache-Control')
+E        +    where get_all = <http.client.HTTPMessage object at 0x72d0421e6a30>.get_all
+
+tests/test_viewer.py:2614: AssertionError
+----------------------------- Captured stderr call -----------------------------
+127.0.0.1 - - [27/Nov/2026 10:52:32] "GET /runs/7/steps/99 HTTP/1.1" 404 -
+_______ test_every_refusal_is_marked_no_store[a_step_under_another_run] ________
+
+home = PosixPath('/tmp/pytest-of-twillis/pytest-0/test_every_refusal_is_marked_n2')
+port = 38073, method = 'GET', path = '/runs/8/steps/1', status = 404
+
+    @pytest.mark.parametrize(
+        "method, path, status",
+        [
+            pytest.param("GET", "/runs/99", 404, id="a_run_not_found"),
+            pytest.param("GET", "/runs/7/steps/99", 404, id="a_step_not_found"),
+            pytest.param("GET", "/runs/8/steps/1", 404, id="a_step_under_another_run"),
+            pytest.param("GET", "/nope", 404, id="an_unserved_path"),
+            pytest.param("POST", "/", 501, id="a_post"),
+            pytest.param("HEAD", "/", 501, id="a_head"),
+        ],
+    )  # fmt: skip
+    def test_every_refusal_is_marked_no_store(home, port, method, path, status):
+        make_run_db(home, **TWO_RUNS)  # runs 7 and 8; step 1 is of run 7, step 2 of run 8
+        answered, headers, _ = fetch(port, path, method=method)
+        assert answered == status
+>       assert headers.get_all("Cache-Control") == ["no-store"]
+E       AssertionError: assert None == ['no-store']
+E        +  where None = get_all('Cache-Control')
+E        +    where get_all = <http.client.HTTPMessage object at 0x72d0421e6df0>.get_all
+
+tests/test_viewer.py:2614: AssertionError
+----------------------------- Captured stderr call -----------------------------
+127.0.0.1 - - [27/Nov/2026 10:52:33] "GET /runs/8/steps/1 HTTP/1.1" 404 -
+___________ test_every_refusal_is_marked_no_store[an_unserved_path] ____________
+
+home = PosixPath('/tmp/pytest-of-twillis/pytest-0/test_every_refusal_is_marked_n3')
+port = 42095, method = 'GET', path = '/nope', status = 404
+
+    @pytest.mark.parametrize(
+        "method, path, status",
+        [
+            pytest.param("GET", "/runs/99", 404, id="a_run_not_found"),
+            pytest.param("GET", "/runs/7/steps/99", 404, id="a_step_not_found"),
+            pytest.param("GET", "/runs/8/steps/1", 404, id="a_step_under_another_run"),
+            pytest.param("GET", "/nope", 404, id="an_unserved_path"),
+            pytest.param("POST", "/", 501, id="a_post"),
+            pytest.param("HEAD", "/", 501, id="a_head"),
+        ],
+    )  # fmt: skip
+    def test_every_refusal_is_marked_no_store(home, port, method, path, status):
+        make_run_db(home, **TWO_RUNS)  # runs 7 and 8; step 1 is of run 7, step 2 of run 8
+        answered, headers, _ = fetch(port, path, method=method)
+        assert answered == status
+>       assert headers.get_all("Cache-Control") == ["no-store"]
+E       AssertionError: assert None == ['no-store']
+E        +  where None = get_all('Cache-Control')
+E        +    where get_all = <http.client.HTTPMessage object at 0x72d0421e71b0>.get_all
+
+tests/test_viewer.py:2614: AssertionError
+----------------------------- Captured stderr call -----------------------------
+127.0.0.1 - - [27/Nov/2026 10:52:33] code 404, message Not Found
+127.0.0.1 - - [27/Nov/2026 10:52:33] "GET /nope HTTP/1.1" 404 -
+________________ test_every_refusal_is_marked_no_store[a_post] _________________
+
+home = PosixPath('/tmp/pytest-of-twillis/pytest-0/test_every_refusal_is_marked_n4')
+port = 41779, method = 'POST', path = '/', status = 501
+
+    @pytest.mark.parametrize(
+        "method, path, status",
+        [
+            pytest.param("GET", "/runs/99", 404, id="a_run_not_found"),
+            pytest.param("GET", "/runs/7/steps/99", 404, id="a_step_not_found"),
+            pytest.param("GET", "/runs/8/steps/1", 404, id="a_step_under_another_run"),
+            pytest.param("GET", "/nope", 404, id="an_unserved_path"),
+            pytest.param("POST", "/", 501, id="a_post"),
+            pytest.param("HEAD", "/", 501, id="a_head"),
+        ],
+    )  # fmt: skip
+    def test_every_refusal_is_marked_no_store(home, port, method, path, status):
+        make_run_db(home, **TWO_RUNS)  # runs 7 and 8; step 1 is of run 7, step 2 of run 8
+        answered, headers, _ = fetch(port, path, method=method)
+        assert answered == status
+>       assert headers.get_all("Cache-Control") == ["no-store"]
+E       AssertionError: assert None == ['no-store']
+E        +  where None = get_all('Cache-Control')
+E        +    where get_all = <http.client.HTTPMessage object at 0x72d0421e7570>.get_all
+
+tests/test_viewer.py:2614: AssertionError
+----------------------------- Captured stderr call -----------------------------
+127.0.0.1 - - [27/Nov/2026 10:52:34] code 501, message Unsupported method ('POST')
+127.0.0.1 - - [27/Nov/2026 10:52:34] "POST / HTTP/1.1" 501 -
+________________ test_every_refusal_is_marked_no_store[a_head] _________________
+
+home = PosixPath('/tmp/pytest-of-twillis/pytest-0/test_every_refusal_is_marked_n5')
+port = 35939, method = 'HEAD', path = '/', status = 501
+
+    @pytest.mark.parametrize(
+        "method, path, status",
+        [
+            pytest.param("GET", "/runs/99", 404, id="a_run_not_found"),
+            pytest.param("GET", "/runs/7/steps/99", 404, id="a_step_not_found"),
+            pytest.param("GET", "/runs/8/steps/1", 404, id="a_step_under_another_run"),
+            pytest.param("GET", "/nope", 404, id="an_unserved_path"),
+            pytest.param("POST", "/", 501, id="a_post"),
+            pytest.param("HEAD", "/", 501, id="a_head"),
+        ],
+    )  # fmt: skip
+    def test_every_refusal_is_marked_no_store(home, port, method, path, status):
+        make_run_db(home, **TWO_RUNS)  # runs 7 and 8; step 1 is of run 7, step 2 of run 8
+        answered, headers, _ = fetch(port, path, method=method)
+        assert answered == status
+>       assert headers.get_all("Cache-Control") == ["no-store"]
+E       AssertionError: assert None == ['no-store']
+E        +  where None = get_all('Cache-Control')
+E        +    where get_all = <http.client.HTTPMessage object at 0x72d0421e76b0>.get_all
+
+tests/test_viewer.py:2614: AssertionError
+----------------------------- Captured stderr call -----------------------------
+127.0.0.1 - - [27/Nov/2026 10:52:34] code 501, message Unsupported method ('HEAD')
+127.0.0.1 - - [27/Nov/2026 10:52:34] "HEAD / HTTP/1.1" 501 -
+=========================== short test summary info ============================
+FAILED tests/test_viewer.py::test_rendering_does_not_open_the_database_or_look_up_its_path[run]
+FAILED tests/test_viewer.py::test_render_run_page_is_exactly_the_planned_document_for[a_run_with_steps]
+FAILED tests/test_viewer.py::test_render_run_page_is_exactly_the_planned_document_for[a_run_with_events_after_its_steps]
+FAILED tests/test_viewer.py::test_render_run_page_of_a_run_not_ended_refreshes_every_5_seconds_and_shows[an_unfinished_newest_step_linked_with_its_time_so_far]
+FAILED tests/test_viewer.py::test_render_run_page_of_a_run_not_ended_refreshes_every_5_seconds_and_shows[an_unfinished_step_with_no_start_time_running_for_unknown]
+FAILED tests/test_viewer.py::test_render_run_page_of_a_run_not_ended_refreshes_every_5_seconds_and_shows[markup_in_the_step_name_escaped]
+FAILED tests/test_viewer.py::test_render_run_page_of_a_run_not_ended_refreshes_every_5_seconds_and_shows[a_finished_newest_step_so_no_step_is_running]
+FAILED tests/test_viewer.py::test_render_run_page_shows_the_exact_row_of[a_passed_step]
+FAILED tests/test_viewer.py::test_render_run_page_shows_the_exact_row_of[a_failed_step]
+FAILED tests/test_viewer.py::test_render_run_page_shows_the_exact_row_of[a_step_not_yet_finished_shows_its_start_no_end_and_says_so_far]
+FAILED tests/test_viewer.py::test_render_run_page_shows_the_exact_row_of[a_finished_step_without_ended_at_has_unknown_end_and_duration]
+FAILED tests/test_viewer.py::test_render_run_page_shows_the_exact_row_of[an_unfinished_step_without_started_at_has_unknown_start_and_no_end]
+FAILED tests/test_viewer.py::test_render_run_page_shows_the_exact_row_of[a_finished_step_without_started_at_still_shows_its_end]
+FAILED tests/test_viewer.py::test_render_run_page_shows_the_exact_row_of[unreadable_checks]
+FAILED tests/test_viewer.py::test_render_run_page_shows_other_steps_checks_beside_unreadable_ones
+FAILED tests/test_viewer.py::test_get_answers_200_with_the_page_rendered_from_what_was_read[home-no_query]
+FAILED tests/test_viewer.py::test_get_answers_200_with_the_page_rendered_from_what_was_read[home-query_string]
+FAILED tests/test_viewer.py::test_get_answers_200_with_the_page_rendered_from_what_was_read[runs-no_query]
+FAILED tests/test_viewer.py::test_get_answers_200_with_the_page_rendered_from_what_was_read[runs-query_string]
+FAILED tests/test_viewer.py::test_get_answers_200_with_the_page_rendered_from_what_was_read[run-no_query]
+FAILED tests/test_viewer.py::test_get_answers_200_with_the_page_rendered_from_what_was_read[run-query_string]
+FAILED tests/test_viewer.py::test_get_answers_200_with_the_page_rendered_from_what_was_read[step-no_query]
+FAILED tests/test_viewer.py::test_get_answers_200_with_the_page_rendered_from_what_was_read[step-query_string]
+FAILED tests/test_viewer.py::test_get_answers_200_with_the_unavailable_page_when_there_is_no_database[home]
+FAILED tests/test_viewer.py::test_get_answers_200_with_the_unavailable_page_when_there_is_no_database[runs]
+FAILED tests/test_viewer.py::test_get_answers_200_with_the_unavailable_page_when_there_is_no_database[run]
+FAILED tests/test_viewer.py::test_get_answers_200_with_the_unavailable_page_when_there_is_no_database[step]
+FAILED tests/test_viewer.py::test_every_refusal_is_marked_no_store[a_run_not_found]
+FAILED tests/test_viewer.py::test_every_refusal_is_marked_no_store[a_step_not_found]
+FAILED tests/test_viewer.py::test_every_refusal_is_marked_no_store[a_step_under_another_run]
+FAILED tests/test_viewer.py::test_every_refusal_is_marked_no_store[an_unserved_path]
+FAILED tests/test_viewer.py::test_every_refusal_is_marked_no_store[a_post] - ...
+FAILED tests/test_viewer.py::test_every_refusal_is_marked_no_store[a_head] - ...
+33 failed, 565 passed in 31.14s
+```
+
+### After the build
+
+```text
+........................................................................ [ 12%]
+........................................................................ [ 24%]
+........................................................................ [ 36%]
+........................................................................ [ 48%]
+........................................................................ [ 60%]
+........................................................................ [ 72%]
+........................................................................ [ 84%]
+........................................................................ [ 96%]
+......................                                                   [100%]
+598 passed in 30.57s
+```
+
+## Time and cost
+
+| Step | Attempt | Model | Outcome | Minutes | Cost |
+|------|---------|-------|---------|---------|------|
+| plan | 1 | standard | passed | 1.9 | $0.68 |
+| baseline | 1 | - | passed | 0.5 | $0.00 |
+| write_tests | 1 | standard | passed | 1.1 | $0.45 |
+| red | 1 | - | passed | 0.5 | $0.00 |
+| build | 1 | standard | passed | 0.6 | $0.21 |
+| test | 1 | - | passed | 0.5 | $0.00 |
+| architecture_review | 1 | standard | passed | 0.7 | $0.38 |
+| document | 1 | light | passed | 0.4 | $0.01 |
+| review | 1 | standard | passed | 0.5 | $0.20 |
+| finish | 1 | - | passed | 0.0 | $0.00 |
+
+Total: 6.7 minutes of steps, $1.94.
+Waiting for the operator, and between steps: 22.7 minutes.
+
+## Commits on the run's branch
+
+- `960a0ad Plan: step times on the run page, and no response ever cached`
+- `e93d677 Tests: The tests check that each run-page step row shows Started (via…`
+- `3d757e4 Build: Added Started and Ended columns to the run page's steps table…`
+- `ff16615 Backlog: A small, well-placed change: one end_headers override covers…`
+- `d2e28aa Docs: The run page's steps table has two new columns, Started and…`
