@@ -219,6 +219,22 @@ curl -s http://127.0.0.1:8000/runs/<id> | grep http-equiv
 
 It prints the meta line for a run that has not ended and nothing for one that has.
 
+## The steps table
+
+The run page's steps table, above "Latest activity", has one row per step and these columns, left to right: Name, Persona, Attempt, Started, Ended, Duration, Result, Checks.
+
+- **Started** is the step's `started_at`, in UTC, as `2026-11-18 21:04:05 UTC`. It shows "unknown" when `started_at` cannot be read.
+- **Ended** is the step's `ended_at`, in UTC, in the same form. It is empty while the step has not finished, so a step still running shows its start and no end. A finished step whose `ended_at` cannot be read shows "unknown".
+- Duration and Result are as before.
+
+Things to know:
+
+- The step page does not show Started or Ended yet, so it says less than the row that links to it. This is in `docs/backlog.md`.
+
+### To see it
+
+Start the viewer and open the page of a run with steps (`/runs/<id>`). The Started and Ended cells sit between Attempt and Duration. For a step still running, open a run in progress: that step has a Started time and an empty Ended cell.
+
 ## Latest activity
 
 The page of a run, ended or not, finishes with a "Latest activity" section below the steps table. It lists the run's 20 most recent rows of `events`, newest first, in a table of Time (UTC, as `2026-11-18 21:04:05 UTC`), Kind and Summary. It is the same table the step page shows under Events, in the opposite order.
@@ -364,6 +380,11 @@ The strip is read separately from the rest of the page, so the two may be a mome
 - The server listens on `127.0.0.1` only, so it is reachable from the same machine and not from the network. There is no option to change the address.
 - Only `GET /`, `GET /runs`, `GET /runs/<id>` and `GET /runs/<id>/steps/<step id>` are served, with or without a query string. An id is a plain number of at most 18 digits with no leading zero. Any other path returns 404, including `/runs/`, `/runs/7/`, `/runs/07`, `/runs/7/steps` and `/runs/7/steps/1/`.
 - A database in WAL mode is tested only while another connection has it open. Not tested: a WAL database that nothing else has open, or one in a directory the viewer cannot write to. SQLite may create `factory.db-shm` and `factory.db-wal` beside the database even for a read-only connection, or fail to open it if the directory is not writable; in the second case the page shows the "unavailable" message.
+- Every response carries `Cache-Control: no-store`: every page, every refusal (the 404s, and the 501 for POST and HEAD), and the unavailable pages. A browser keeps no copy, so a reload, back or forward, a reopened tab and the run page's own refresh all fetch the factory's state as it is now. To check from a shell:
+
+  ```
+  curl -s -i http://127.0.0.1:8000/ | grep -i cache-control
+  ```
 
 ## Tests
 

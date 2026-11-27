@@ -57,6 +57,12 @@
 
 ### Changed
 
+- `viewer.py`: the run page's steps table has two new columns, Started and Ended, between Attempt and Duration, in UTC as the other times are; Ended is empty while a step is still running. Every response, pages and refusals alike, now carries `Cache-Control: no-store`, so a browser never shows a stored copy and a reload, back or forward, or the run page's refresh, shows the factory's state as it is now. New: `_step_end`, `_Handler.end_headers`. See "The steps table" and "Limits" in [docs/viewer.md](docs/viewer.md).
+  - Things to know:
+    - A finished step whose `ended_at` cannot be read shows "unknown" under Ended; an unreadable `started_at` shows "unknown" under Started.
+    - The step page does not show Started or Ended yet, so it says less than the row that links to it. This is in `docs/backlog.md`.
+    - The Duration column is now the sixth; the stylesheet's right-alignment follows it.
+    - A request line with no HTTP version gets no headers from the server library at all, so such a reply is not covered by the header.
 - `viewer.py`: the run that holds the line is the one with no outcome and a state other than `queued`. The home page's open-run line and the `/runs` mark now name that run, and leave out a run queued behind it. The rule is `_HOLDS_LINE_SQL` in SQL and `_holds_line` in Python, next to `_NOT_ENDED_SQL` and `_ended`. `_render_column` takes the rendered card lines instead of the cards. A queued run's duration still says "so far".
 - `viewer.py`: on the run page, each step's name in the steps table is now a link to that step's page. Nothing else in the row changed.
 - `viewer.py`: `Check` has a third field, `note` (default `""`). `read_run_page_data` gives the same results as before, now through a shared helper, `_read_one_and_its_rows`, that the step page also uses.
