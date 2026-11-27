@@ -1,11 +1,12 @@
 # tomfactory viewer
 
-Four web pages about the factory's runs.
+Five web pages about the factory's runs.
 
-- The home page, at `/`, says "Hello from the factory" and shows how many runs the factory has recorded, which is the number of rows in the `runs` table. Below the count it shows the outcome and reason of the most recent run. It links to the runs page ("All runs"). The home page shows first the run that holds the line: not ended and not queued behind another run. See "The run that holds the line" below. The runs queued behind it are on the board.
+- The home page, at `/`, says "Hello from the factory" and shows how many runs the factory has recorded, which is the number of rows in the `runs` table. Below the count it shows the outcome and reason of the most recent run. It links to the runs page ("All runs") and to the Costs page ("Costs"). The home page shows first the run that holds the line: not ended and not queued behind another run. See "The run that holds the line" below. The runs queued behind it are on the board.
 - The runs page, at `/runs`, lists every run, newest first, and highlights the run that holds the line. See "All runs" below.
 - The run page, at `/runs/<id>`, shows one run, a table of its steps and its latest activity, the run's 20 newest events. An unknown id gives a 404 page. Until the run has ended, the page also says which step the run is on now and reloads itself every 5 seconds. See "One run while it is running" and "Latest activity" below.
 - The step page, at `/runs/<id>/steps/<step id>`, shows one step in full. See "One step" below.
+- The Costs page, at `/costs`, shows what each run cost, per codebase, with its change size, its cost per 100 lines of code changed and its trend. See "Costs" below.
 - The home page also has a board, one card per recent run in a column by stage group, and the run page a pipeline strip, the run's stages left to right. Both are drawn from the stages the factory publishes. See "The board" and "The pipeline strip" below.
 
 ## Start it
@@ -346,6 +347,47 @@ The factory's prompts, plans, requests and agents' replies are Markdown, and are
 
 With a factory database in place, start the viewer, open <http://127.0.0.1:8000/runs>, go to the page of a run (`/runs/<id>`) and follow a step's name. To see the not-found page, open a step id that does not exist, such as <http://127.0.0.1:8000/runs/1/steps/999999>.
 
+## Costs
+
+<http://127.0.0.1:8000/costs> shows, for each codebase (each run's `target`), a heading with the codebase's full path, two lines of trend, and a table of its runs, newest first. The home page links to it ("Costs"). Only runs with at least one step that has a recorded `cost_estimate` have a row; a run with none is left out.
+
+The costs are the agent program's estimates at API prices, in US dollars. They are not a bill. A run still open shows what it has spent so far.
+
+| Column | What it shows |
+| --- | --- |
+| Run | The run's `id`, linked to its page. |
+| Date | The date part of `created_at`, `YYYY-MM-DD` in UTC, or "unknown" if it cannot be read. |
+| Kind | The run's `run_kind` (`change`, `tidy-tests`, `tidy-code`); empty if it is NULL. |
+| Outcome | As on `/runs`: the outcome once the run has ended, its state until then, marked the same way. |
+| Cost | The sum of the `cost_estimate` of all the run's steps, every attempt included. "so far" follows it while the run is open. |
+| Design | The sum for the design steps: `plan`, `check_plan`, `amend_plan`, `specify`, `clarify`, `tasks`, `analyze`, `recheck_plan`, `merge_questions`, `spike_plan`, `answer_question`, and the dialogue's speakers (`dialogue_*`). |
+| Tests and build | The sum for `write_tests`, `mend_tests`, `tidy_tests`, `build`, `tidy_code` and `probe`. |
+| Review and docs | The sum for every other step. |
+| Code lines, Test lines, Doc lines | The lines of code, tests and docs the run changed: added plus removed, from the run's `change_size` event. Empty when there is none. |
+| Per 100 lines | The run's cost per 100 lines of code changed. Empty when the run has no size or changed no code. |
+| Questions | How many questions the operator answered for the run. |
+
+The phase lists are kept in `viewer.py` beside the reader: a step named in none of them counts as review and docs.
+
+**Change size.** The run's `change_size` event (the newest one, if there is more than one) carries, for each part, `added` and `removed` line counts. The viewer adds the two for each part. If the payload is not in that form, the three size cells and the per-100 cell are empty. A run with no branch has no change size. [run-store.md](run-store.md) does not yet describe this event.
+
+**Questions.** Only questions whose `answered_by` is `operator` count. Questions answered by anyone else, and questions not yet answered, are not counted.
+
+**Trend.** Above each table, two lines, for the codebase's accepted runs (`outcome` is `accepted`, any kind), newest first:
+
+- "Median cost per run": the median cost of the newest 10 accepted runs, against the median of the 10 before them.
+- "Median cost per 100 lines of code": the same over each run's cost per 100 lines, leaving out runs with no value.
+
+Each line says the two medians and the change in words, such as "down 30%", "up 12%" or "unchanged". With fewer than 10 accepted runs in a window, the window holds what there is, and the line gives the count. With nothing earlier to compare with, it says so. With no accepted run, it says "nothing to measure yet". The median is the usual one: with an even count, the mean of the two middle values.
+
+**Unavailable.** If the database, or any of its `runs`, `steps`, `events` or `questions` tables, cannot be read, the whole page is one line:
+
+> Costs unavailable: could not read the runs, steps, events and questions tables
+
+### To see it
+
+Start the viewer with a factory database that has recorded costs and open <http://127.0.0.1:8000/costs>. With no run recorded a cost, the page says "No run has a recorded cost yet". With `TOMFACTORY_HOME` set to an empty directory, it shows the "Costs unavailable" line.
+
 ## The board
 
 On the home page, under the open-run line, a board shows the factory's recent runs (the ten `factory status` gives), one card per run, in six columns, Queued first:
@@ -378,7 +420,7 @@ The strip is read separately from the rest of the page, so the two may be a mome
 ## Limits
 
 - The server listens on `127.0.0.1` only, so it is reachable from the same machine and not from the network. There is no option to change the address.
-- Only `GET /`, `GET /runs`, `GET /runs/<id>` and `GET /runs/<id>/steps/<step id>` are served, with or without a query string. An id is a plain number of at most 18 digits with no leading zero. Any other path returns 404, including `/runs/`, `/runs/7/`, `/runs/07`, `/runs/7/steps` and `/runs/7/steps/1/`.
+- Only `GET /`, `GET /runs`, `GET /runs/<id>`, `GET /runs/<id>/steps/<step id>` and `GET /costs` are served, with or without a query string. An id is a plain number of at most 18 digits with no leading zero. Any other path returns 404, including `/runs/`, `/runs/7/`, `/runs/07`, `/runs/7/steps`, `/runs/7/steps/1/` and `/costs/`.
 - A database in WAL mode is tested only while another connection has it open. Not tested: a WAL database that nothing else has open, or one in a directory the viewer cannot write to. SQLite may create `factory.db-shm` and `factory.db-wal` beside the database even for a read-only connection, or fail to open it if the directory is not writable; in the second case the page shows the "unavailable" message.
 - Every response carries `Cache-Control: no-store`: every page, every refusal (the 404s, and the 501 for POST and HEAD), and the unavailable pages. A browser keeps no copy, so a reload, back or forward, a reopened tab and the run page's own refresh all fetch the factory's state as it is now. To check from a shell:
 
