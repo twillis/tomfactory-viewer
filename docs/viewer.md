@@ -2,8 +2,8 @@
 
 Four web pages about the factory's runs.
 
-- The home page, at `/`, says "Hello from the factory" and shows how many runs the factory has recorded, which is the number of rows in the `runs` table. Below the count it shows the outcome and reason of the most recent run. It links to the runs page ("All runs"). If a run has not ended, the home page shows it first, under the heading. See "The run that has not ended" below.
-- The runs page, at `/runs`, lists every run, newest first, and highlights the run that has not ended. See "All runs" below.
+- The home page, at `/`, says "Hello from the factory" and shows how many runs the factory has recorded, which is the number of rows in the `runs` table. Below the count it shows the outcome and reason of the most recent run. It links to the runs page ("All runs"). The home page shows first the run that holds the line: not ended and not queued behind another run. See "The run that holds the line" below. The runs queued behind it are on the board.
+- The runs page, at `/runs`, lists every run, newest first, and highlights the run that holds the line. See "All runs" below.
 - The run page, at `/runs/<id>`, shows one run, a table of its steps and its latest activity, the run's 20 newest events. An unknown id gives a 404 page. Until the run has ended, the page also says which step the run is on now and reloads itself every 5 seconds. See "One run while it is running" and "Latest activity" below.
 - The step page, at `/runs/<id>/steps/<step id>`, shows one step in full. See "One step" below.
 - The home page also has a board, one card per recent run in a column by stage group, and the run page a pipeline strip, the run's stages left to right. Both are drawn from the stages the factory publishes. See "The board" and "The pipeline strip" below.
@@ -85,11 +85,11 @@ The latest run is the row in `runs` with the highest `id`. The page reads its `o
 
 The run's id is not shown. Outcome and reason text is HTML-escaped.
 
-The count, the latest run and the run that has not ended are read on one read-only connection, inside one read transaction, so the home page shows them all from the same moment.
+The count, the latest run and the run that holds the line are read on one read-only connection, inside one read transaction, so the home page shows them all from the same moment.
 
-## The run that has not ended
+## The run that holds the line
 
-If a run has not ended, the home page shows one line about it first, directly under the heading and above the "All runs" link:
+If a run holds the line, the home page shows one line about it first, directly under the heading and above the "All runs" link:
 
 > Run [7](http://127.0.0.1:8000/runs/7) has not ended: Add a page for one run. Current step: [test](http://127.0.0.1:8000/runs/7/steps/12)
 
@@ -97,7 +97,7 @@ The id links to the run's page and the step name to the step's page. The request
 
 The line has three forms:
 
-- **A run has not ended:** the line above.
+- **A run holds the line:** the line above.
 - **Every run has ended, or there are no runs:** nothing is added.
 - **The runs could not be read** (the database, the `runs` table, or its `outcome` or `request` column is missing, or the database is locked):
 
@@ -105,12 +105,12 @@ The line has three forms:
 
 It follows the same two rules as the other pages, so they cannot disagree:
 
-- **A run has not ended** when its `outcome` is `NULL` or the empty string; `state` is not consulted. [run-store.md](run-store.md) guarantees at most one such run.
+- **A run holds the line** when its `outcome` is `NULL` or the empty string and its `state` is not `queued`. The factory queues requests (its FR-161), so several runs can be open at once; a run queued behind the one holding the line is not named here, and is on the board. [run-store.md](run-store.md) does not yet describe the `queued` state.
 - **The step it is on now** is the run's newest step row (highest `id`), if that step has not finished, as on the run page. It is not taken from `runs.current_step`.
 
 Things to know:
 
-- **The existing latest-run lines are unchanged.** When the run that has not ended is also the latest, the page shows both this line and "Latest run has not ended yet" further down.
+- **The existing latest-run lines are unchanged.** When the run that holds the line is also the latest, the page shows both this line and "Latest run has not ended yet" further down.
 - **The home page still does not refresh itself.** Reload it to see the run move to its next step. It shows no step time; the run page does.
 - **If the `steps` table cannot be read**, the line says "No step is running now", as the run page does, but with no line saying the steps were unavailable. This is in `docs/backlog.md`.
 - **A run whose driver died** but which has not been marked ended stays on the home page until the next `factory` command ends it.
@@ -149,7 +149,7 @@ TOMFACTORY_HOME=/tmp/tf-demo python viewer.py
 | Column | What it shows |
 | --- | --- |
 | Id | The run's `id`. |
-| Status | The run's `outcome` once it has ended (`accepted`, `rejected` or `needs-me`), and its `state` until then (`planning`, `awaiting_approval` or `working`). A run has ended when its `outcome` is not empty, the same rule the home page uses. |
+| Status | The run's `outcome` once it has ended (`accepted`, `rejected` or `needs-me`), and its `state` until then (`queued`, `planning`, `awaiting_approval` or `working`). A run has ended when its `outcome` is not empty, the same rule the home page uses. |
 | Request | The first 10 words of `request`, followed by `…` if there were more. Line breaks and runs of spaces become single spaces. |
 | Created | `created_at`, in UTC, as `2026-11-18 21:04:05 UTC`. |
 | Duration | For an ended run, `ended_at` minus `created_at`. For a run that has not ended, the time since `created_at`, followed by "so far". |
@@ -158,7 +158,7 @@ Durations are in whole seconds, starting at the largest unit that is not zero: `
 
 Status and request text is HTML-escaped.
 
-The status of the run that has not ended is wrapped in `<mark>`, so browsers highlight it (there is no stylesheet). Ended runs are not marked.
+The status of the run that holds the line is wrapped in `<mark>`, so browsers highlight it (there is no stylesheet). Ended runs are not marked, and neither is a queued run: its status reads `queued`, and its duration counts from `created_at` and says "so far", as for any run not ended.
 
 In place of the table the page shows:
 
@@ -332,13 +332,14 @@ With a factory database in place, start the viewer, open <http://127.0.0.1:8000/
 
 ## The board
 
-On the home page, under the run that has not ended, a board shows the factory's recent runs (the ten `factory status` gives), one card per run, in five columns:
+On the home page, under the open-run line, a board shows the factory's recent runs (the ten `factory status` gives), one card per run, in six columns, Queued first:
 
+- **Queued**: runs waiting their turn behind the run that holds the line, first in line at the top. Each card starts with its place: "Place 1" is next, then "Place 2", and so on. Places are counted among the runs `factory status --brief` gives, so if more runs are queued than it gives, the places are wrong. The board does not say when the queue is cut; this is in `docs/backlog.md`.
 - **Planning**, **Building** and **Reviewing**: a run that is working, in the group of the stage it is at.
 - **Waiting on you**: a run waiting for you, whether for your answers, your agreement, your approval or the answer to a step's question. It is marked out in the attention colour.
-- **Done**: a run that has ended, the newest five; when there are more, it links to every run ("All runs").
+- **Done**: a run that has ended, the newest five; when there are more, it links to every run ("All runs"). A queued run that was then abandoned has an outcome, so it is here.
 
-Each card shows the run's number (linked to its page), its outcome or state as on `/runs` (a colour, a symbol and the word), what it is at ("at build", "waits for your approval") and the first 10 words of its request. A column with no runs says "Nothing here". If the factory's status command could not be read, the board is one line:
+A queued run is in the Queued column and in no other. Each card shows the run's number (linked to its page), its outcome or state as on `/runs` (a colour, a symbol and the word), what it is at ("at build", "waits for your approval") and the first 10 words of its request. A queued card has its place in front and no stage. A column with no runs says "Nothing here". If the factory's status command could not be read, the board is one line:
 
 > Board unavailable: could not run the factory's status command
 
