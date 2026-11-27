@@ -62,6 +62,10 @@
 
 ### Changed
 
+- `viewer.py`: the Costs page's trend lines count the accepted runs in each window, not only the runs with a value. Before, "over the last 9 accepted runs" could describe a window of 10 in which one run had no per-100 value. Each median is still over the runs that have a value; when only some do, the line says how many in brackets, for example "over the last 10 accepted runs (9 with lines of code changed)". `Trend` has two new fields, `recent_measured` and `before_measured`, and its order is now `recent, recent_runs, recent_measured, before, before_runs, before_measured`, so code that builds it by position must change. `_trend_sentence` takes a third argument, the words for a run that has a value. New: `_measured_values`, `_measured_note`. Nothing else on the page changed. To see it, open `/costs` and read the per-100 line of a codebase; to check it, run `python -m pytest -q -p no:cacheprovider`. See "Trend" in [docs/viewer.md](docs/viewer.md).
+  - Things to know:
+    - A run whose change size is 0 lines of code has a size but no per-100 value, so it is counted in brackets as "with lines of code changed".
+    - "Nothing earlier to compare with" still does not say that earlier accepted runs existed but had no value. This is in `docs/backlog.md`.
 - `viewer.py`: the run page's steps table has two new columns, Started and Ended, between Attempt and Duration, in UTC as the other times are; Ended is empty while a step is still running. Every response, pages and refusals alike, now carries `Cache-Control: no-store`, so a browser never shows a stored copy and a reload, back or forward, or the run page's refresh, shows the factory's state as it is now. New: `_step_end`, `_Handler.end_headers`. See "The steps table" and "Limits" in [docs/viewer.md](docs/viewer.md).
   - Things to know:
     - A finished step whose `ended_at` cannot be read shows "unknown" under Ended; an unreadable `started_at` shows "unknown" under Started.

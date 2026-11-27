@@ -376,9 +376,11 @@ The phase lists are kept in `viewer.py` beside the reader: a step named in none 
 **Trend.** Above each table, two lines, for the codebase's accepted runs (`outcome` is `accepted`, any kind), newest first:
 
 - "Median cost per run": the median cost of the newest 10 accepted runs, against the median of the 10 before them.
-- "Median cost per 100 lines of code": the same over each run's cost per 100 lines, leaving out runs with no value.
+- "Median cost per 100 lines of code": the same over each run's cost per 100 lines.
 
-Each line says the two medians and the change in words, such as "down 30%", "up 12%" or "unchanged". With fewer than 10 accepted runs in a window, the window holds what there is, and the line gives the count. With nothing earlier to compare with, it says so. With no accepted run, it says "nothing to measure yet". The median is the usual one: with an even count, the mean of the two middle values.
+Each window counts all its accepted runs, and the line gives that count. The median is over the runs in the window that have a value. A run has no per-100 value when it has no change size or changed no lines of code. When only some runs in a window have a value, the line says how many in brackets, for example "over the last 10 accepted runs (9 with lines of code changed)". The cost line never has brackets, since every run has a cost.
+
+Each line says the two medians and the change in words, such as "down 30%", "up 12%" or "unchanged". With fewer than 10 accepted runs in a window, the window holds what there is, and the line gives the count. With nothing earlier to compare with, it says so. If the newest window has no run with a value, it says "nothing to measure yet". The median is the usual one: with an even count, the mean of the two middle values.
 
 **Unavailable.** If the database, or any of its `runs`, `steps`, `events` or `questions` tables, cannot be read, the whole page is one line:
 
