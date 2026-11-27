@@ -1,6 +1,6 @@
-# Run 122
+# Run 122: accepted
 
-*A change run, started 2026-11-27 18:58 UTC.*
+*A change run, started 2026-11-27 18:58 UTC, took 126m 53s, an estimated $1.77 of agent time.*
 
 ## The request
 
@@ -175,3 +175,397 @@ Left for the backlog as a later tidy (no ruling settles these):
 - Readable top to bottom: the value is worked out once, in a small named helper (`_measured_values`), the note in brackets has its own named helper (`_measured_note`), and each sentence part is a named intermediate value, not one compressed expression.
 - Following the language: plain NamedTuple fields, list comprehensions and f-strings, as the module already uses.
 - Parametrised tests: every new case is a row in the existing tables (`TREND_CASES`, the sentence table, `RENDERED_COSTS`), with no new test functions.
+
+## How it went
+
+| Step | Attempt | Result |
+|------|---------|--------|
+| plan | 1 | passed |
+| baseline | 1 | passed |
+| write_tests | 1 | passed |
+| red | 1 | passed |
+| build | 1 | passed |
+| test | 1 | passed |
+| architecture_review | 1 | passed |
+| document | 1 | passed |
+| review | 1 | passed |
+| finish | 1 | passed |
+
+**Outcome: accepted.** the tests pass and the review found the result matches the request, the plan and the ideals
+
+## The review: accept
+
+- In viewer.py, _trend now counts all the accepted runs in each window (len(recent_window), len(before_window)), and each median is still over the runs that have a value. This is the fix the request asked for.
+- When only some runs in a window have a value, the sentence adds a note in brackets saying how many. When every run has one, no note appears. The wording is 'with lines of code changed' rather than the request's example 'with a change size'. The approved plan explains why: a run that changed 0 lines of code has a size but no per-100 value, so 'with a change size' would give the wrong count. If you prefer your words, it is one string in _render_codebase.
+- The new trend case gives the right numbers by hand: the newest window has 9 values (1 to 9, median 5.0) and the window before it has 8 (13 to 20, median 16.5). The trend table now checks whole six-field results, so every case also checks the counts.
+- The new page case gives the right numbers: two runs cost $0.50 and $1.00 per 100 lines, so the median is $0.75 over 3 accepted runs with 2 measured. This covers the request's 'done when' in the tests.
+- The sentence tests cover a note on the newest window only, on the earlier window only, on both, no note when every run has a value, and the existing wording when no run has a value.
+- Nothing else on the Costs page changes. The cost line passes 'with a cost', but every run has a cost, so it never shows a note. docs/viewer.md and CHANGELOG.md describe the new behaviour accurately.
+- The phrase 'with lines of code changed' sits in the page-rendering code but restates the rule for when a run has a per-100 value. The approved plan chose this, and the backlog records it as a warning. It is acceptable now but should be fixed before a third trend line is added.
+- At merge, open /costs and check that the per-100 line names 10 accepted runs and how many changed lines of code. No step in the run could open the running page.
+
+## What changed
+
+The Costs page's trend lines now count every accepted run in each window, not only the runs with a value. Before, a line could say "over the last 9 accepted runs" when its window held 10, because runs with no per-100 value were dropped before counting. Each median is still taken over the runs in its window that have a value. When only some runs in a window have one, the line says how many in brackets, for example "over the last 10 accepted runs (9 with lines of code changed)". The cost line never has brackets, since every run has a cost. The bracket says "with lines of code changed" rather than the request's "with a change size", because a run that changed 0 lines has a size but no per-100 value; that wording is one string if the operator prefers the other. `Trend` gains `recent_measured` and `before_measured`, so its field order changed and positional construction must change. Only `viewer.py`, the tests and the docs changed; nothing else on the page changed. The factory's test run passed (678 passed in 32.71s), including the new per-100 cases and the rendered case for an unsized accepted run. The live page has not been opened, so the check that the per-100 line of the ERP codebase names 10 accepted runs, with how many had lines of code changed, is still for the operator at merge. `docs/viewer.md` (the Trend paragraph) and `CHANGELOG.md` (a Changed entry) say the same. Known gap, left in `docs/backlog.md`: "nothing earlier to compare with" does not say that earlier accepted runs existed but had no value.
+
+## Smells
+
+Measured by the factory and reported, never a reason a step went back: tidy them at merge or in a later tidy.
+
+- none
+
+## What the factory measured
+
+- The tests after the build, as the factory ran them (test, attempt 1): passed. The test command's last line: `678 passed in 32.71s`
+- Lines of tests this run added: 66; the codebase's budget for one run: 300, so within it.
+- Lines of tests this run removed or rewrote: 25; test files deleted: none. A test cut removes lines: none were cut only if this is 0.
+- Smells found: none.
+- Coverage: not measured on this codebase.
+
+## The tests before and after the build
+
+### Before the build
+
+```text
+......................F................................................. [ 10%]
+........................................................................ [ 21%]
+........................................................................ [ 31%]
+........................................................................ [ 42%]
+........................................................................ [ 53%]
+........................................................................ [ 63%]
+..............FFFFFFFFFFFFFFFFFFFF..F................................... [ 74%]
+........................................................................ [ 84%]
+........................................................................ [ 95%]
+..............................                                           [100%]
+=================================== FAILURES ===================================
+_ test_hand_off_type_has_its_fields_in_order[Trend-recent recent_runs recent_measured before before_runs before_measured] _
+
+viewer = <module 'viewer' from '/home/twillis/.tomfactory/workspaces/122/viewer.py'>
+name = 'Trend'
+fields = 'recent recent_runs recent_measured before before_runs before_measured'
+
+    @pytest.mark.parametrize(
+        "name, fields",
+        [
+            ("PageData", "count latest open_run"),
+            ("OpenRun", "id request step"),
+            ("LatestRun", "outcome reason"),
+            ("RunSummary", "id state outcome request created_at ended_at"),
+            ("RunsPageData", "runs read_at"),
+            ("Check", "name passed note"),
+            ("Event", "id at kind summary"),
+            ("StepDetail", "summary asked produced"),
+            ("StepPageData", "run_id step_id step events read_at"),
+            ("StepSummary", "id name persona attempt started_at ended_at passed checks"),
+            ("RunDetail", "summary target branch reason attempt_limit"),
+            ("RunPageData", "run_id run steps events read_at"),
+            ("Stage", "name by group state tries"),
+            ("Card", "id state outcome request stages"),
+            ("ChangeSize", "code tests docs"),
+            ("RunCost", "id target kind state outcome created_at design build review size questions"),
+            ("Trend", "recent recent_runs recent_measured before before_runs before_measured"),
+            ("Codebase", "target runs"),
+            ("CostsPageData", "codebases"),
+        ],
+    )
+    def test_hand_off_type_has_its_fields_in_order(viewer, name, fields):
+>       assert getattr(viewer, name)._fields == tuple(fields.split())
+E       AssertionError: assert ('recent', 'r...'before_runs') == ('recent', 'r...ore_measured')
+E         
+E         At index 2 diff: 'before' != 'recent_measured'
+E         Right contains 2 more items, first extra item: 'before_runs'
+E         Use -v to get more diff
+
+tests/test_viewer.py:913: AssertionError
+__________________ test_codebase_trend_with[no_accepted_runs] __________________
+
+viewer = <module 'viewer' from '/home/twillis/.tomfactory/workspaces/122/viewer.py'>
+runs = [('rejected', 1.0, 100)], cost_trend = (None, 0, 0, None, 0, 0)
+per_100 = (None, 0, 0, None, 0, 0)
+
+    @pytest.mark.parametrize("runs, cost_trend, per_100", TREND_CASES)
+    def test_codebase_trend_with(viewer, runs, cost_trend, per_100):
+        codebase = viewer.Codebase(ERP, runs_of(viewer, runs))
+>       assert codebase.cost_trend == viewer.Trend(*cost_trend)
+                                      ^^^^^^^^^^^^^^^^^^^^^^^^^
+E       TypeError: Trend.__new__() takes 5 positional arguments but 7 were given
+
+tests/test_viewer.py:2590: TypeError
+_______ test_codebase_trend_with[three_accepted_runs_and_nothing_before] _______
+
+viewer = <module 'viewer' from '/home/twillis/.tomfactory/workspaces/122/viewer.py'>
+runs = [('accepted', 3.0, None), ('accepted', 1.0, None), ('accepted', 2.0, None)]
+cost_trend = (2.0, 3, 3, None, 0, 0), per_100 = (None, 3, 0, None, 0, 0)
+
+    @pytest.mark.parametrize("runs, cost_trend, per_100", TREND_CASES)
+    def test_codebase_trend_with(viewer, runs, cost_trend, per_100):
+        codebase = viewer.Codebase(ERP, runs_of(viewer, runs))
+>       assert codebase.cost_trend == viewer.Trend(*cost_trend)
+                                      ^^^^^^^^^^^^^^^^^^^^^^^^^
+E       TypeError: Trend.__new__() takes 5 positional arguments but 7 were given
+
+tests/test_viewer.py:2590: TypeError
+___ test_codebase_trend_with[windows_of_ten_and_ten_the_oldest_five_ignored] ___
+
+viewer = <module 'viewer' from '/home/twillis/.tomfactory/workspaces/122/viewer.py'>
+runs = [('accepted', 1.0, 100), ('accepted', 2.0, 100), ('accepted', 3.0, 100), ('accepted', 4.0, 100), ('accepted', 5.0, 100), ('accepted', 6.0, 100), ...]
+cost_trend = (5.5, 10, 10, 15.5, 10, 10), per_100 = (5.5, 10, 10, 15.5, 10, 10)
+
+    @pytest.mark.parametrize("runs, cost_trend, per_100", TREND_CASES)
+    def test_codebase_trend_with(viewer, runs, cost_trend, per_100):
+        codebase = viewer.Codebase(ERP, runs_of(viewer, runs))
+>       assert codebase.cost_trend == viewer.Trend(*cost_trend)
+                                      ^^^^^^^^^^^^^^^^^^^^^^^^^
+E       TypeError: Trend.__new__() takes 5 positional arguments but 7 were given
+
+tests/test_viewer.py:2590: TypeError
+___________ test_codebase_trend_with[rejected_and_open_runs_skipped] ___________
+
+viewer = <module 'viewer' from '/home/twillis/.tomfactory/workspaces/122/viewer.py'>
+runs = [('accepted', 1.0, None), ('rejected', 100.0, None), ('', 100.0, None), ('accepted', 3.0, None), ('accepted', 2.0, None)]
+cost_trend = (2.0, 3, 3, None, 0, 0), per_100 = (None, 3, 0, None, 0, 0)
+
+    @pytest.mark.parametrize("runs, cost_trend, per_100", TREND_CASES)
+    def test_codebase_trend_with(viewer, runs, cost_trend, per_100):
+        codebase = viewer.Codebase(ERP, runs_of(viewer, runs))
+>       assert codebase.cost_trend == viewer.Trend(*cost_trend)
+                                      ^^^^^^^^^^^^^^^^^^^^^^^^^
+E       TypeError: Trend.__new__() takes 5 positional arguments but 7 were given
+
+tests/test_viewer.py:2590: TypeError
+___ test_codebase_trend_with[an_even_count_takes_the_mean_of_the_middle_two] ___
+
+viewer = <module 'viewer' from '/home/twillis/.tomfactory/workspaces/122/viewer.py'>
+runs = [('accepted', 1.0, None), ('accepted', 4.0, None)]
+cost_trend = (2.5, 2, 2, None, 0, 0), per_100 = (None, 2, 0, None, 0, 0)
+
+    @pytest.mark.parametrize("runs, cost_trend, per_100", TREND_CASES)
+    def test_codebase_trend_with(viewer, runs, cost_trend, per_100):
+        codebase = viewer.Codebase(ERP, runs_of(viewer, runs))
+>       assert codebase.cost_trend == viewer.Trend(*cost_trend)
+                                      ^^^^^^^^^^^^^^^^^^^^^^^^^
+
+… 480 lines left out …
+______
+
+viewer = <module 'viewer' from '/home/twillis/.tomfactory/workspaces/122/viewer.py'>
+trend = (7.0, 10, 10, 10.0, 10, 1)
+words = '$7.00 over the last 10 accepted runs, against $10.00 over the 10 before them (1 with lines of code changed): down 30%.'
+
+    @pytest.mark.parametrize(
+        "trend, words",
+        [pytest.param((7.0, 10, 10, 10.0, 10, 10), "$7.00 over the last 10 accepted runs, against "
+                      "$10.00 over the 10 before them: down 30%.", id="down"),
+         pytest.param((11.2, 10, 10, 10.0, 4, 4), "$11.20 over the last 10 accepted runs, against "
+                      "$10.00 over the 4 before them: up 12%.", id="up"),
+         pytest.param((10.04, 10, 10, 10.0, 10, 10), "$10.04 over the last 10 accepted runs, against "
+                      "$10.00 over the 10 before them: unchanged.", id="a_change_rounding_to_0"),
+         pytest.param((0.0, 2, 2, 0.0, 3, 3), "$0.00 over the last 2 accepted runs, against "
+                      "$0.00 over the 3 before them: unchanged.", id="nothing_against_nothing"),
+         pytest.param((1234.5, 2, 2, 0.0, 3, 3), "$1,234.50 over the last 2 accepted runs, against "
+                      "$0.00 over the 3 before them: up from nothing.", id="some_against_nothing"),
+         pytest.param((2.5, 3, 3, None, 0, 0), "$2.50 over the last 3 accepted runs; "
+                      "nothing earlier to compare with.", id="nothing_before"),
+         pytest.param((None, 0, 0, None, 0, 0), "nothing to measure yet.", id="nothing_at_all"),
+         pytest.param((2.5, 1, 1, 1.0, 1, 1), "$2.50 over the last 1 accepted run, against "
+                      "$1.00 over the 1 before them: up 150%.", id="one_run_each"),
+         pytest.param((4.64, 10, 9, None, 0, 0), "$4.64 over the last 10 accepted runs "
+                      "(9 with lines of code changed); nothing earlier to compare with.",
+                      id="some_recent_runs_without_a_value"),
+         pytest.param((5.0, 10, 9, 16.5, 10, 8), "$5.00 over the last 10 accepted runs "
+                      "(9 with lines of code changed), against $16.50 over the 10 before them "
+                      "(8 with lines of code changed): down 70%.",
+                      id="some_runs_without_a_value_in_both_windows"),
+         pytest.param((7.0, 10, 10, 10.0, 10, 1), "$7.00 over the last 10 accepted runs, against "
+                      "$10.00 over the 10 before them (1 with lines of code changed): down 30%.",
+                      id="some_earlier_runs_without_a_value"),
+         pytest.param((None, 10, 0, None, 0, 0), "nothing to measure yet.",
+                      id="recent_runs_but_none_measured"),
+         pytest.param((2.5, 3, 3, None, 2, 0), "$2.50 over the last 3 accepted runs; "
+                      "nothing earlier to compare with.", id="earlier_runs_but_none_measured")],
+    )  # fmt: skip
+    def test_trend_sentence_says(viewer, trend, words):
+        label = "Median cost per 100 lines of code"
+>       sentence = viewer._trend_sentence(label, viewer.Trend(*trend), "with lines of code changed")
+                                                 ^^^^^^^^^^^^^^^^^^^^
+E       TypeError: Trend.__new__() takes 5 positional arguments but 7 were given
+
+tests/test_viewer.py:2628: TypeError
+___________ test_trend_sentence_says[recent_runs_but_none_measured] ____________
+
+viewer = <module 'viewer' from '/home/twillis/.tomfactory/workspaces/122/viewer.py'>
+trend = (None, 10, 0, None, 0, 0), words = 'nothing to measure yet.'
+
+    @pytest.mark.parametrize(
+        "trend, words",
+        [pytest.param((7.0, 10, 10, 10.0, 10, 10), "$7.00 over the last 10 accepted runs, against "
+                      "$10.00 over the 10 before them: down 30%.", id="down"),
+         pytest.param((11.2, 10, 10, 10.0, 4, 4), "$11.20 over the last 10 accepted runs, against "
+                      "$10.00 over the 4 before them: up 12%.", id="up"),
+         pytest.param((10.04, 10, 10, 10.0, 10, 10), "$10.04 over the last 10 accepted runs, against "
+                      "$10.00 over the 10 before them: unchanged.", id="a_change_rounding_to_0"),
+         pytest.param((0.0, 2, 2, 0.0, 3, 3), "$0.00 over the last 2 accepted runs, against "
+                      "$0.00 over the 3 before them: unchanged.", id="nothing_against_nothing"),
+         pytest.param((1234.5, 2, 2, 0.0, 3, 3), "$1,234.50 over the last 2 accepted runs, against "
+                      "$0.00 over the 3 before them: up from nothing.", id="some_against_nothing"),
+         pytest.param((2.5, 3, 3, None, 0, 0), "$2.50 over the last 3 accepted runs; "
+                      "nothing earlier to compare with.", id="nothing_before"),
+         pytest.param((None, 0, 0, None, 0, 0), "nothing to measure yet.", id="nothing_at_all"),
+         pytest.param((2.5, 1, 1, 1.0, 1, 1), "$2.50 over the last 1 accepted run, against "
+                      "$1.00 over the 1 before them: up 150%.", id="one_run_each"),
+         pytest.param((4.64, 10, 9, None, 0, 0), "$4.64 over the last 10 accepted runs "
+                      "(9 with lines of code changed); nothing earlier to compare with.",
+                      id="some_recent_runs_without_a_value"),
+         pytest.param((5.0, 10, 9, 16.5, 10, 8), "$5.00 over the last 10 accepted runs "
+                      "(9 with lines of code changed), against $16.50 over the 10 before them "
+                      "(8 with lines of code changed): down 70%.",
+                      id="some_runs_without_a_value_in_both_windows"),
+         pytest.param((7.0, 10, 10, 10.0, 10, 1), "$7.00 over the last 10 accepted runs, against "
+                      "$10.00 over the 10 before them (1 with lines of code changed): down 30%.",
+                      id="some_earlier_runs_without_a_value"),
+         pytest.param((None, 10, 0, None, 0, 0), "nothing to measure yet.",
+                      id="recent_runs_but_none_measured"),
+         pytest.param((2.5, 3, 3, None, 2, 0), "$2.50 over the last 3 accepted runs; "
+                      "nothing earlier to compare with.", id="earlier_runs_but_none_measured")],
+    )  # fmt: skip
+    def test_trend_sentence_says(viewer, trend, words):
+        label = "Median cost per 100 lines of code"
+>       sentence = viewer._trend_sentence(label, viewer.Trend(*trend), "with lines of code changed")
+                                                 ^^^^^^^^^^^^^^^^^^^^
+E       TypeError: Trend.__new__() takes 5 positional arguments but 7 were given
+
+tests/test_viewer.py:2628: TypeError
+___________ test_trend_sentence_says[earlier_runs_but_none_measured] ___________
+
+viewer = <module 'viewer' from '/home/twillis/.tomfactory/workspaces/122/viewer.py'>
+trend = (2.5, 3, 3, None, 2, 0)
+words = '$2.50 over the last 3 accepted runs; nothing earlier to compare with.'
+
+    @pytest.mark.parametrize(
+        "trend, words",
+        [pytest.param((7.0, 10, 10, 10.0, 10, 10), "$7.00 over the last 10 accepted runs, against "
+                      "$10.00 over the 10 before them: down 30%.", id="down"),
+         pytest.param((11.2, 10, 10, 10.0, 4, 4), "$11.20 over the last 10 accepted runs, against "
+                      "$10.00 over the 4 before them: up 12%.", id="up"),
+         pytest.param((10.04, 10, 10, 10.0, 10, 10), "$10.04 over the last 10 accepted runs, against "
+                      "$10.00 over the 10 before them: unchanged.", id="a_change_rounding_to_0"),
+         pytest.param((0.0, 2, 2, 0.0, 3, 3), "$0.00 over the last 2 accepted runs, against "
+                      "$0.00 over the 3 before them: unchanged.", id="nothing_against_nothing"),
+         pytest.param((1234.5, 2, 2, 0.0, 3, 3), "$1,234.50 over the last 2 accepted runs, against "
+                      "$0.00 over the 3 before them: up from nothing.", id="some_against_nothing"),
+         pytest.param((2.5, 3, 3, None, 0, 0), "$2.50 over the last 3 accepted runs; "
+                      "nothing earlier to compare with.", id="nothing_before"),
+         pytest.param((None, 0, 0, None, 0, 0), "nothing to measure yet.", id="nothing_at_all"),
+         pytest.param((2.5, 1, 1, 1.0, 1, 1), "$2.50 over the last 1 accepted run, against "
+                      "$1.00 over the 1 before them: up 150%.", id="one_run_each"),
+         pytest.param((4.64, 10, 9, None, 0, 0), "$4.64 over the last 10 accepted runs "
+                      "(9 with lines of code changed); nothing earlier to compare with.",
+                      id="some_recent_runs_without_a_value"),
+         pytest.param((5.0, 10, 9, 16.5, 10, 8), "$5.00 over the last 10 accepted runs "
+                      "(9 with lines of code changed), against $16.50 over the 10 before them "
+                      "(8 with lines of code changed): down 70%.",
+                      id="some_runs_without_a_value_in_both_windows"),
+         pytest.param((7.0, 10, 10, 10.0, 10, 1), "$7.00 over the last 10 accepted runs, against "
+                      "$10.00 over the 10 before them (1 with lines of code changed): down 30%.",
+                      id="some_earlier_runs_without_a_value"),
+         pytest.param((None, 10, 0, None, 0, 0), "nothing to measure yet.",
+                      id="recent_runs_but_none_measured"),
+         pytest.param((2.5, 3, 3, None, 2, 0), "$2.50 over the last 3 accepted runs; "
+                      "nothing earlier to compare with.", id="earlier_runs_but_none_measured")],
+    )  # fmt: skip
+    def test_trend_sentence_says(viewer, trend, words):
+        label = "Median cost per 100 lines of code"
+>       sentence = viewer._trend_sentence(label, viewer.Trend(*trend), "with lines of code changed")
+                                                 ^^^^^^^^^^^^^^^^^^^^
+E       TypeError: Trend.__new__() takes 5 positional arguments but 7 were given
+
+tests/test_viewer.py:2628: TypeError
+_ test_render_costs_page_is_exactly_the_planned_document_for[a_per_100_line_with_an_unsized_accepted_run] _
+
+viewer = <module 'viewer' from '/home/twillis/.tomfactory/workspaces/122/viewer.py'>
+codebases = <function <lambda> at 0x778b4da64900>
+body = '<section class="codebase">\n<h2>/work/bttr_erp</h2>\n<p class="trend">Median cost per run: $1.00 over the last 3 acce...m">0</td><td class="num">0</td><td class="num">$1.00</td><td class="num">0</td></tr>\n</tbody>\n</table>\n</section>\n'
+
+    @pytest.mark.parametrize("codebases, body", RENDERED_COSTS)
+    def test_render_costs_page_is_exactly_the_planned_document_for(viewer, codebases, body):
+        page = viewer.render_costs_page(viewer.CostsPageData(codebases(viewer)))
+>       assert page == document("Costs - tomfactory viewer", "Costs", COSTS_NOTE_LINE + body)
+E       assert '<!doctype ht...y>\n</html>\n' == '<!doctype ht...y>\n</html>\n'
+E         
+E         Skipping 17840 identical leading characters in diff, use -v to show
+E         -  the last 3 accepted runs (2 with lines of code changed); nothing earlier to compare with.</p>
+E         ?           ^              -------------------------------
+E         +  the last 2 accepted runs; nothing earlier to compare with.</p>
+E         ?           ^
+E           <table class="costs">...
+E         
+E         ...Full output truncated, use '-vv' to show
+
+tests/test_viewer.py:2723: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_viewer.py::test_hand_off_type_has_its_fields_in_order[Trend-recent recent_runs recent_measured before before_runs before_measured]
+FAILED tests/test_viewer.py::test_codebase_trend_with[no_accepted_runs] - Typ...
+FAILED tests/test_viewer.py::test_codebase_trend_with[three_accepted_runs_and_nothing_before]
+FAILED tests/test_viewer.py::test_codebase_trend_with[windows_of_ten_and_ten_the_oldest_five_ignored]
+FAILED tests/test_viewer.py::test_codebase_trend_with[rejected_and_open_runs_skipped]
+FAILED tests/test_viewer.py::test_codebase_trend_with[an_even_count_takes_the_mean_of_the_middle_two]
+FAILED tests/test_viewer.py::test_codebase_trend_with[per_100_leaves_out_runs_without_a_value]
+FAILED tests/test_viewer.py::test_codebase_trend_with[per_100_counts_every_accepted_run_in_each_window]
+FAILED tests/test_viewer.py::test_trend_sentence_says[down] - TypeError: Tren...
+FAILED tests/test_viewer.py::test_trend_sentence_says[up] - TypeError: Trend....
+FAILED tests/test_viewer.py::test_trend_sentence_says[a_change_rounding_to_0]
+FAILED tests/test_viewer.py::test_trend_sentence_says[nothing_against_nothing]
+FAILED tests/test_viewer.py::test_trend_sentence_says[some_against_nothing]
+FAILED tests/test_viewer.py::test_trend_sentence_says[nothing_before] - TypeE...
+FAILED tests/test_viewer.py::test_trend_sentence_says[nothing_at_all] - TypeE...
+FAILED tests/test_viewer.py::test_trend_sentence_says[one_run_each] - TypeErr...
+FAILED tests/test_viewer.py::test_trend_sentence_says[some_recent_runs_without_a_value]
+FAILED tests/test_viewer.py::test_trend_sentence_says[some_runs_without_a_value_in_both_windows]
+FAILED tests/test_viewer.py::test_trend_sentence_says[some_earlier_runs_without_a_value]
+FAILED tests/test_viewer.py::test_trend_sentence_says[recent_runs_but_none_measured]
+FAILED tests/test_viewer.py::test_trend_sentence_says[earlier_runs_but_none_measured]
+FAILED tests/test_viewer.py::test_render_costs_page_is_exactly_the_planned_document_for[a_per_100_line_with_an_unsized_accepted_run]
+22 failed, 656 passed in 33.81s
+```
+
+### After the build
+
+```text
+........................................................................ [ 10%]
+........................................................................ [ 21%]
+........................................................................ [ 31%]
+........................................................................ [ 42%]
+........................................................................ [ 53%]
+........................................................................ [ 63%]
+........................................................................ [ 74%]
+........................................................................ [ 84%]
+........................................................................ [ 95%]
+..............................                                           [100%]
+678 passed in 32.71s
+```
+
+## Time and cost
+
+| Step | Attempt | Model | Outcome | Minutes | Cost |
+|------|---------|-------|---------|---------|------|
+| plan | 1 | standard | passed | 2.2 | $0.56 |
+| baseline | 1 | - | passed | 0.5 | $0.00 |
+| write_tests | 1 | standard | passed | 1.1 | $0.38 |
+| red | 1 | - | passed | 0.6 | $0.00 |
+| build | 1 | standard | passed | 0.5 | $0.21 |
+| test | 1 | - | passed | 0.5 | $0.00 |
+| architecture_review | 1 | standard | passed | 0.6 | $0.39 |
+| document | 1 | light | passed | 0.4 | $0.01 |
+| review | 1 | standard | passed | 0.5 | $0.22 |
+| finish | 1 | - | passed | 0.0 | $0.00 |
+
+Total: 7.0 minutes of steps, $1.77.
+Waiting for the operator, and between steps: 7.6 minutes.
+
+## Commits on the run's branch
+
+- `a90e029 Plan: Run V3b: a trend line names the accepted runs in its window`
+- `bb75ac8 Tests: The tests check that a Trend has six fields: each window's…`
+- `a16f38d Build: In viewer.py, Trend now has six fields: each window counts all…`
+- `3aafe9b Backlog: A correct, well-scoped fix: windows now count all their…`
+- `3d2ac60 Docs: The Costs page's trend lines now count every accepted run in…`
