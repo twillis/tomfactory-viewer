@@ -46,6 +46,32 @@ CREATE TABLE runs (
 CREATE UNIQUE INDEX one_open_run ON runs ((state != 'ended')) WHERE state != 'ended';
 """
 
+# The ``runs`` table as the factory's FR-161 leaves it, as far as the viewer depends on
+# it: 'queued' is a state, and the one_open_run index is gone, so runs wait in line
+# behind the open one. Assumed: docs/run-store.md predates FR-161.
+QUEUEING_RUNS_DDL = """
+CREATE TABLE runs (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    request         TEXT    NOT NULL,
+    target          TEXT    NOT NULL,
+    base_commit     TEXT    NOT NULL,
+    branch          TEXT,
+    workspace       TEXT,
+    state           TEXT    NOT NULL CHECK (state IN ('queued','planning','awaiting_approval','working','ended')),
+    current_step    TEXT,
+    outcome         TEXT    CHECK (outcome IN ('accepted','rejected','needs-me')),
+    reason          TEXT,
+    ideals          TEXT    NOT NULL DEFAULT '',
+    attempt_limit   INTEGER NOT NULL DEFAULT 3,
+    driver_pid      INTEGER,
+    driver_started  TEXT,
+    child_pgid      INTEGER,
+    created_at      TEXT    NOT NULL,
+    ended_at        TEXT,
+    CHECK ((state = 'ended') = (outcome IS NOT NULL))
+);
+"""
+
 # The ``steps`` table and its index, exactly as docs/run-store.md gives them.
 STEPS_DDL = """
 CREATE TABLE steps (
@@ -99,6 +125,8 @@ NASTY_NAME = "<u>&\"'"
 # (the stored NULL outcome) and for ``run_summary`` and ``run_detail`` (read as "").
 RUNNING = {"state": "working", "outcome": None, "ended_at": None}
 NOT_ENDED = {**RUNNING, "outcome": ""}
+# A run waiting its turn behind the open one (FR-161): for ``insert_detail_run``.
+QUEUED_RUN = {"state": "queued", "outcome": None, "ended_at": None}
 
 # Keyword arguments for ``insert_step`` and ``step_summary``: a step not yet finished.
 UNFINISHED = {"passed": None, "ended_at": None}
@@ -184,17 +212,20 @@ def insert_event(
     )
 
 
-def make_run_db(home, runs=(), steps=(), steps_table=True, events=()):
+def make_run_db(
+    home, runs=(), steps=(), steps_table=True, events=(), runs_ddl=RUNS_DDL
+):  # fmt: skip
     """Create ``home/factory.db`` with the documented ``runs`` and ``steps`` tables.
 
     ``runs`` and ``steps`` are sequences of keyword-argument mappings for
     ``insert_detail_run`` and ``insert_step``, inserted in order. With
     ``steps_table=False`` the ``steps`` table is left out. The ``events`` table is
-    always made; ``events`` are mappings for ``insert_event``.
+    always made; ``events`` are mappings for ``insert_event``. ``runs_ddl`` makes
+    the ``runs`` table (``QUEUEING_RUNS_DDL`` for runs queued behind the open one).
     """
     home.mkdir(parents=True, exist_ok=True)
     path = home / "factory.db"
-    execute_sql(path, RUNS_DDL + (STEPS_DDL if steps_table else "") + EVENTS_DDL)
+    execute_sql(path, runs_ddl + (STEPS_DDL if steps_table else "") + EVENTS_DDL)
     for run in runs:
         insert_detail_run(path, **run)
     for step in steps:
@@ -857,7 +888,7 @@ def loose_open_run(home):
     path = make_db(home, with_runs_table=False)
     execute_sql(
         path,
-        "CREATE TABLE runs (id INTEGER PRIMARY KEY, outcome TEXT, request TEXT);"
+        "CREATE TABLE runs (id INTEGER PRIMARY KEY, state TEXT, outcome TEXT, request TEXT);"
         "INSERT INTO runs (outcome) VALUES ('');",
     )
 
@@ -899,6 +930,20 @@ OPEN_RUNS = [
     pytest.param(
         loose_open_run, lambda v: v.OpenRun(1, "", None),
         id="the_run_with_an_empty_request_for_an_empty_outcome_and_a_null_request",
+    ),
+    pytest.param(
+        {"runs_ddl": QUEUEING_RUNS_DDL,
+         "runs": [RUNNING, {"run_id": 8, **QUEUED_RUN}, {"run_id": 9, **QUEUED_RUN}]},
+        no_step, id="the_run_holding_the_line_not_a_newer_queued_run",
+    ),
+    pytest.param(
+        {"runs_ddl": QUEUEING_RUNS_DDL, "runs": [{"run_id": 8, **QUEUED_RUN}]},
+        lambda v: None, id="none_when_the_only_run_not_ended_is_queued",
+    ),
+    pytest.param(
+        {"runs_ddl": QUEUEING_RUNS_DDL,
+         "runs": [RUNNING, {"run_id": 8, **QUEUED_RUN}, {"run_id": 9, "outcome": "needs-me"}]},
+        no_step, id="the_run_holding_the_line_not_a_queued_or_an_abandoned_one",
     ),
 ]  # fmt: skip
 
@@ -943,6 +988,16 @@ def test_read_page_data_keeps_the_count_when_runs_has_no_outcome_or_reason_colum
     make_db(home, rows=3)
     data = viewer.read_page_data()
     assert data[:2] == (3, viewer.UNREADABLE)
+    assert data.open_run is viewer.UNREADABLE
+
+
+def test_read_page_data_open_run_is_unreadable_and_the_count_kept_when_runs_has_no_state_column(
+    viewer, home
+):
+    # Without ``state`` a queued run cannot be told from the run holding the line.
+    make_db(home, rows=2, columns=", outcome TEXT, reason TEXT, request TEXT")
+    data = viewer.read_page_data()
+    assert data[:2] == (2, viewer.LatestRun("", ""))
     assert data.open_run is viewer.UNREADABLE
 
 
@@ -1294,6 +1349,23 @@ def test_run_summary_ended_and_status_are_decided_by_the_outcome_not_the_state(
     assert run.status == status
 
 
+@pytest.mark.parametrize(
+    "state, outcome, expected",
+    [
+        ("working", "", True),
+        ("planning", "", True),
+        ("", "", True),
+        ("queued", "", False),
+        ("queued", "needs-me", False),
+        ("ended", "accepted", False),
+    ],
+    ids=["working", "planning", "no_state_read", "queued", "queued_then_abandoned",
+         "ended"],
+)  # fmt: skip
+def test_run_summary_holds_the_line_when(viewer, state, outcome, expected):
+    assert run_summary(viewer, state=state, outcome=outcome).holds_line is expected
+
+
 def test_step_summary_finished_is_decided_by_passed_not_by_ended_at(viewer):
     result_without_end = step_summary(viewer, passed=False, ended_at=None)
     assert result_without_end.finished is True
@@ -1543,6 +1615,11 @@ RUN_ROWS = [
         + ("3m 7s so far",),
         id="markup_in_the_state_is_escaped",
     ),
+    pytest.param(
+        {**NOT_ENDED, "state": "queued"},
+        (7, "queued", RUN_REQUEST, CREATED_TEXT, "3m 7s so far"),
+        id="a_queued_run_is_not_marked",
+    ),
 ]  # fmt: skip
 
 
@@ -1551,11 +1628,13 @@ def test_render_runs_page_shows_the_exact_row_of(viewer, run, row):
     assert run_row(*row) in render_runs(viewer, [run_summary(viewer, **run)])
 
 
-def test_render_runs_page_marks_only_the_run_that_has_not_ended(viewer):
-    runs = [run_summary(viewer, 8, **NOT_ENDED), run_summary(viewer, 6)]
+def test_render_runs_page_marks_only_the_run_that_holds_the_line(viewer):
+    queued = run_summary(viewer, 9, **{**NOT_ENDED, "state": "queued"})
+    runs = [queued, run_summary(viewer, 8, **NOT_ENDED), run_summary(viewer, 6)]
     page = render_runs(viewer, runs)
     assert page.count("<mark>") == 1
     assert run_row(8, "<mark>working</mark>", RUN_REQUEST, duration="3m 7s so far") in page
+    assert run_row(9, "queued", RUN_REQUEST, duration="3m 7s so far") in page
     assert run_row(6, "accepted", RUN_REQUEST) in page
 
 
@@ -2398,6 +2477,22 @@ def test_get_home_shows_the_open_run_first_and_get_runs_marks_it(viewer, home, p
     assert "<h1>Run 7</h1>" in run_page.decode("utf-8")
 
 
+def test_get_home_and_get_runs_name_the_run_holding_the_line_not_the_one_queued_behind_it(
+    home, port
+):
+    make_run_db(
+        home, runs_ddl=QUEUEING_RUNS_DDL, runs=[RUNNING, {"run_id": 8, **QUEUED_RUN}],
+        steps=[{"step_id": 12, **UNFINISHED}],
+    )  # fmt: skip
+    home_page = fetch(port)[2].decode("utf-8")
+    assert home_page.count(open_run_line()) == 1
+    assert not re.search(r'<p id="open-run">[^\n]*href="/runs/8">8</a>', home_page)
+
+    runs_page = fetch(port, "/runs")[2].decode("utf-8")
+    assert runs_page.count("<mark>") == 1
+    assert runs_page.count("<mark>working</mark>") == 1
+
+
 @pytest.mark.parametrize("run_id, step_id", MISSING_STEPS, ids=MISSING_STEP_IDS)
 def test_get_step_page_answers_404_with_the_step_not_found_page_for(
     home, port, run_id, step_id
@@ -2591,6 +2686,13 @@ def at_stage(name, group, by="code"):
     return [published("plan", "planner", "planning"), published(name, by, group, "current")]
 
 
+# A queued run's stages: none has begun, so none is current (FR-161).
+TO_COME = [
+    published("plan", "planner", "planning", "to-come", 0),
+    published("build", group="building", state="to-come", tries=0),
+]
+
+
 def test_factory_path_is_tomfactory_path_read_from_the_environment_now(
     viewer, tmp_path, monkeypatch
 ):
@@ -2718,13 +2820,48 @@ def test_read_board_is_unreadable_when(viewer, home, factory, views):
         ("ended", "rejected", at_stage("review", "reviewing", "reviewer"), "done"),
         ("planning", "", [], "planning"),
         ("working", "", [], "building"),
+        ("queued", "", TO_COME, "queued"),
+        ("queued", "", [], "queued"),
+        ("queued", "", at_stage("build", "building"), "queued"),
+        ("ended", "needs-me", TO_COME, "done"),
+        ("queued", "rejected", [], "done"),
     ],
     ids=["planning", "waiting_for_approval", "a_question_for_you", "building",
-         "reviewing", "ended", "planning_with_no_stages", "working_with_no_stages"],
+         "reviewing", "ended", "planning_with_no_stages", "working_with_no_stages",
+         "queued", "queued_with_no_stages", "queued_whatever_stage_is_current",
+         "queued_then_abandoned", "queued_state_with_an_outcome"],
 )  # fmt: skip
 def test_a_card_is_in_the_column_of(viewer, state, outcome, stages, column):
+    # And it is in line exactly when it is in the Queued column: in no other column.
     card = viewer.Card(9, state, outcome, RUN_REQUEST, stages_of(viewer, stages))
     assert card.column == column
+    assert viewer.in_line((card,)) == ((card,) if column == "queued" else ())
+
+
+# Cards as (id, state, outcome), newest first as the factory gives them, and the ids
+# of the queued runs in line, first in line first.
+IN_LINE = [
+    pytest.param([], (), id="nothing_for_no_cards"),
+    pytest.param([(11, "working", ""), (10, "ended", "accepted")], (), id="nothing_when_none_is_queued"),
+    pytest.param([(5, "queued", "")], (5,), id="the_one_queued_run"),
+    pytest.param(
+        [(14, "queued", ""), (13, "queued", ""), (12, "queued", ""), (11, "working", ""),
+         (10, "ended", "accepted")],
+        (12, 13, 14), id="the_lowest_id_first_among_open_and_ended_runs",
+    ),
+    pytest.param(
+        [(9, "queued", "rejected"), (8, "queued", "")], (8,),
+        id="not_a_queued_run_that_has_ended",
+    ),
+]  # fmt: skip
+
+
+@pytest.mark.parametrize("cards, ids", IN_LINE)
+def test_in_line_gives(viewer, cards, ids):
+    given = tuple(card(viewer, *spec) for spec in cards)
+    queue = viewer.in_line(given)
+    assert type(queue) is tuple
+    assert queue == tuple(next(c for c in given if c.id == n) for n in ids)
 
 
 # ---------------------------------------------------------- the strip, on a run's page
@@ -2822,10 +2959,12 @@ def test_render_run_page_puts_the_pipeline_before_the_current_step_of_a_live_run
 # ----------------------------------------------------------- the board, on the home page
 
 
-def card_item(run_id, status, stage="", request=RUN_REQUEST):
+def card_item(run_id, status, stage="", request=RUN_REQUEST, place=None):
     stage_line = f' <span class="card-stage">{stage}</span>' if stage else ""
+    place_line = "" if place is None else f'<span class="card-place">Place {place}</span> '
     return (
-        f'<li class="card" id="card-{run_id}"><a href="/runs/{run_id}">Run {run_id}</a> '
+        f'<li class="card" id="card-{run_id}">{place_line}'
+        f'<a href="/runs/{run_id}">Run {run_id}</a> '
         f'<span class="card-status" data-status="{status}">{status}</span>{stage_line} '
         f'<span class="card-request">{request}</span></li>\n'
     )
@@ -2844,10 +2983,11 @@ def column(key, label, *cards, more=""):
     )
 
 
-def board(planning="", waiting=(), building=(), reviewing=(), done=(), more=""):
+def board(queued=(), planning="", waiting=(), building=(), reviewing=(), done=(), more=""):
     return (
         "<h2>Board</h2>\n"
         '<div id="board">\n'
+        + column("queued", "Queued", *queued)
         + column("planning", "Planning", *planning)
         + column("waiting", "Waiting on you", *waiting)
         + column("building", "Building", *building)
@@ -2894,6 +3034,34 @@ def test_a_working_card_says(viewer, stages, phrase):
     assert board(building=[card_item(9, "working", phrase)]) in page
 
 
+def test_render_page_draws_queued_runs_in_line_with_their_places(viewer):
+    cards = (
+        *(card(viewer, n, "queued", stages=TO_COME) for n in (14, 13, 12)),
+        card(viewer, 11, stages=at_stage("build", "building")),
+        card(viewer, 10, "ended", "accepted"),
+    )
+    page = viewer.render_page(viewer.PageData(3, None, None), cards)
+    expected = board(
+        queued=[card_item(n, "queued", place=p) for p, n in ((1, 12), (2, 13), (3, 14))],
+        building=[card_item(11, "working", "at build")],
+        done=[card_item(10, "accepted")],
+    )
+    assert page == document(
+        "tomfactory viewer", "Hello from the factory", expected + RUNS_LINK_LINE + COUNT_3
+    )
+
+
+@pytest.mark.parametrize(
+    "request_text, shown",
+    [(NASTY_NAME, html.escape(NASTY_NAME)), (LONG_REQUEST, TEN_WORDS + "…")],
+    ids=["markup_escaped", "only_the_first_ten_words"],
+)
+def test_a_queued_card_shows_of_its_request(viewer, request_text, shown):
+    queued = card(viewer, 9, "queued", request=request_text, stages=TO_COME)
+    page = viewer.render_page(viewer.PageData(3, None, None), (queued,))
+    assert board(queued=[card_item(9, "queued", request=shown, place=1)]) in page
+
+
 def test_the_done_column_shows_only_the_newest_runs_and_links_to_all_runs(viewer):
     ended = [card(viewer, n, "ended", "accepted") for n in range(20, 10, -1)]
     page = viewer.render_page(viewer.PageData(3, None, None), tuple(ended))
@@ -2927,6 +3095,34 @@ def test_get_home_draws_the_board_and_a_runs_page_its_pipeline_from_the_factory(
     assert card_item(7, "awaiting_approval", "waits for your approval") in home_page
     assert WAITING_FOR_APPROVAL_STRIP in run_page
     assert "<script" not in home_page + run_page
+
+
+def board_column(page, key):
+    """The inside of one column of the board on ``page``."""
+    found = re.search(
+        rf'<section class="board-column" id="column-{key}">\n(.*?)</section>\n', page, re.S
+    )
+    assert found, f"no {key} column on the page"
+    return found.group(1)
+
+
+def test_get_home_draws_the_runs_queued_behind_the_open_one_in_line_from_the_factory(
+    home, port, factory
+):
+    statuses(
+        factory,
+        status_view(9, "queued", stages=TO_COME),
+        status_view(8, "queued", stages=TO_COME),
+        status_view(7, "awaiting_approval", stages=WAITING_FOR_APPROVAL),
+    )
+    home_page = fetch(port)[2].decode("utf-8")
+
+    assert (
+        card_item(8, "queued", place=1) + card_item(9, "queued", place=2)
+    ) in board_column(home_page, "queued")
+    waiting = board_column(home_page, "waiting")
+    assert card_item(7, "awaiting_approval", "waits for your approval") in waiting
+    assert [command[-3:] for command, _ in factory.calls] == [list(BRIEF)]
 
 
 def test_get_run_page_does_not_run_the_factory_for_a_run_that_is_not_there(
