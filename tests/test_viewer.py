@@ -904,7 +904,7 @@ def test_unreadable_is_not_none_and_not_equal_to_a_count_or_a_run(viewer):
         ("Card", "id state outcome request stages"),
         ("ChangeSize", "code tests docs"),
         ("RunCost", "id target kind state outcome created_at design build review size questions"),
-        ("Trend", "recent recent_runs before before_runs"),
+        ("Trend", "recent recent_runs recent_measured before before_runs before_measured"),
         ("Codebase", "target runs"),
         ("CostsPageData", "codebases"),
     ],
@@ -2557,22 +2557,30 @@ def runs_of(viewer, runs):
     )  # fmt: skip
 
 
-# The runs, newest first; the cost trend; the per-100 trend's (recent, before) medians.
+CODE_LINES_WITH_GAPS = {10: None, 11: 0, 12: None}  # the costs whose runs have no per-100 value
+
+# The runs, newest first; then the cost trend and the per-100 trend, each as
+# (recent, recent_runs, recent_measured, before, before_runs, before_measured):
+# a window counts all its accepted runs, its median only those with a value.
 TREND_CASES = [
-    pytest.param([("rejected", 1.0, 100)], (None, 0, None, 0), (None, None),
-                 id="no_accepted_runs"),
-    pytest.param([("accepted", c, None) for c in (3.0, 1.0, 2.0)], (2.0, 3, None, 0),
-                 (None, None), id="three_accepted_runs_and_nothing_before"),
-    pytest.param([("accepted", float(c), 100) for c in range(1, 26)], (5.5, 10, 15.5, 10),
-                 (5.5, 15.5), id="windows_of_ten_and_ten_the_oldest_five_ignored"),
+    pytest.param([("rejected", 1.0, 100)], (None, 0, 0, None, 0, 0),
+                 (None, 0, 0, None, 0, 0), id="no_accepted_runs"),
+    pytest.param([("accepted", c, None) for c in (3.0, 1.0, 2.0)], (2.0, 3, 3, None, 0, 0),
+                 (None, 3, 0, None, 0, 0), id="three_accepted_runs_and_nothing_before"),
+    pytest.param([("accepted", float(c), 100) for c in range(1, 26)],
+                 (5.5, 10, 10, 15.5, 10, 10), (5.5, 10, 10, 15.5, 10, 10),
+                 id="windows_of_ten_and_ten_the_oldest_five_ignored"),
     pytest.param([("accepted", 1.0, None), ("rejected", 100.0, None), ("", 100.0, None),
-                  ("accepted", 3.0, None), ("accepted", 2.0, None)], (2.0, 3, None, 0),
-                 (None, None), id="rejected_and_open_runs_skipped"),
-    pytest.param([("accepted", 1.0, None), ("accepted", 4.0, None)], (2.5, 2, None, 0),
-                 (None, None), id="an_even_count_takes_the_mean_of_the_middle_two"),
+                  ("accepted", 3.0, None), ("accepted", 2.0, None)], (2.0, 3, 3, None, 0, 0),
+                 (None, 3, 0, None, 0, 0), id="rejected_and_open_runs_skipped"),
+    pytest.param([("accepted", 1.0, None), ("accepted", 4.0, None)], (2.5, 2, 2, None, 0, 0),
+                 (None, 2, 0, None, 0, 0), id="an_even_count_takes_the_mean_of_the_middle_two"),
     pytest.param([("accepted", 2.0, 200), ("accepted", 9.0, None), ("accepted", 3.0, 0),
-                  ("accepted", 4.0, 100)], (3.5, 4, None, 0), (2.5, None),
+                  ("accepted", 4.0, 100)], (3.5, 4, 4, None, 0, 0), (2.5, 4, 2, None, 0, 0),
                  id="per_100_leaves_out_runs_without_a_value"),
+    pytest.param([("accepted", float(c), CODE_LINES_WITH_GAPS.get(c, 100)) for c in range(1, 21)],
+                 (5.5, 10, 10, 15.5, 10, 10), (5.0, 10, 9, 16.5, 10, 8),
+                 id="per_100_counts_every_accepted_run_in_each_window"),
 ]  # fmt: skip
 
 
@@ -2580,30 +2588,45 @@ TREND_CASES = [
 def test_codebase_trend_with(viewer, runs, cost_trend, per_100):
     codebase = viewer.Codebase(ERP, runs_of(viewer, runs))
     assert codebase.cost_trend == viewer.Trend(*cost_trend)
-    assert (codebase.per_100_trend.recent, codebase.per_100_trend.before) == per_100
+    assert codebase.per_100_trend == viewer.Trend(*per_100)
 
 
 @pytest.mark.parametrize(
     "trend, words",
-    [pytest.param((7.0, 10, 10.0, 10), "$7.00 over the last 10 accepted runs, against "
+    [pytest.param((7.0, 10, 10, 10.0, 10, 10), "$7.00 over the last 10 accepted runs, against "
                   "$10.00 over the 10 before them: down 30%.", id="down"),
-     pytest.param((11.2, 10, 10.0, 4), "$11.20 over the last 10 accepted runs, against "
+     pytest.param((11.2, 10, 10, 10.0, 4, 4), "$11.20 over the last 10 accepted runs, against "
                   "$10.00 over the 4 before them: up 12%.", id="up"),
-     pytest.param((10.04, 10, 10.0, 10), "$10.04 over the last 10 accepted runs, against "
+     pytest.param((10.04, 10, 10, 10.0, 10, 10), "$10.04 over the last 10 accepted runs, against "
                   "$10.00 over the 10 before them: unchanged.", id="a_change_rounding_to_0"),
-     pytest.param((0.0, 2, 0.0, 3), "$0.00 over the last 2 accepted runs, against "
+     pytest.param((0.0, 2, 2, 0.0, 3, 3), "$0.00 over the last 2 accepted runs, against "
                   "$0.00 over the 3 before them: unchanged.", id="nothing_against_nothing"),
-     pytest.param((1234.5, 2, 0.0, 3), "$1,234.50 over the last 2 accepted runs, against "
+     pytest.param((1234.5, 2, 2, 0.0, 3, 3), "$1,234.50 over the last 2 accepted runs, against "
                   "$0.00 over the 3 before them: up from nothing.", id="some_against_nothing"),
-     pytest.param((2.5, 3, None, 0), "$2.50 over the last 3 accepted runs; "
+     pytest.param((2.5, 3, 3, None, 0, 0), "$2.50 over the last 3 accepted runs; "
                   "nothing earlier to compare with.", id="nothing_before"),
-     pytest.param((None, 0, None, 0), "nothing to measure yet.", id="nothing_at_all"),
-     pytest.param((2.5, 1, 1.0, 1), "$2.50 over the last 1 accepted run, against "
-                  "$1.00 over the 1 before them: up 150%.", id="one_run_each")],
+     pytest.param((None, 0, 0, None, 0, 0), "nothing to measure yet.", id="nothing_at_all"),
+     pytest.param((2.5, 1, 1, 1.0, 1, 1), "$2.50 over the last 1 accepted run, against "
+                  "$1.00 over the 1 before them: up 150%.", id="one_run_each"),
+     pytest.param((4.64, 10, 9, None, 0, 0), "$4.64 over the last 10 accepted runs "
+                  "(9 with lines of code changed); nothing earlier to compare with.",
+                  id="some_recent_runs_without_a_value"),
+     pytest.param((5.0, 10, 9, 16.5, 10, 8), "$5.00 over the last 10 accepted runs "
+                  "(9 with lines of code changed), against $16.50 over the 10 before them "
+                  "(8 with lines of code changed): down 70%.",
+                  id="some_runs_without_a_value_in_both_windows"),
+     pytest.param((7.0, 10, 10, 10.0, 10, 1), "$7.00 over the last 10 accepted runs, against "
+                  "$10.00 over the 10 before them (1 with lines of code changed): down 30%.",
+                  id="some_earlier_runs_without_a_value"),
+     pytest.param((None, 10, 0, None, 0, 0), "nothing to measure yet.",
+                  id="recent_runs_but_none_measured"),
+     pytest.param((2.5, 3, 3, None, 2, 0), "$2.50 over the last 3 accepted runs; "
+                  "nothing earlier to compare with.", id="earlier_runs_but_none_measured")],
 )  # fmt: skip
 def test_trend_sentence_says(viewer, trend, words):
-    sentence = viewer._trend_sentence("Median cost per run", viewer.Trend(*trend))
-    assert sentence == f"Median cost per run: {words}"
+    label = "Median cost per 100 lines of code"
+    sentence = viewer._trend_sentence(label, viewer.Trend(*trend), "with lines of code changed")
+    assert sentence == f"{label}: {words}"
 
 
 COSTS_NOTE_LINE = (
@@ -2668,6 +2691,24 @@ RENDERED_COSTS = [
         ], [cost_row(7, "accepted", ["$1.00", "$0.00", "$0.00", "$1.00", "", "", "", "", "0"],
                      kind=html.escape(NASTY_NAME))]),
         id="markup_in_the_target_and_kind_escaped",
+    ),
+    pytest.param(
+        lambda v: (v.Codebase(ERP, (
+            run_cost(v, 3, review=1.0, size=v.ChangeSize(200, 0, 0)),
+            run_cost(v, 2, review=1.0),
+            run_cost(v, 1, review=1.0, size=v.ChangeSize(100, 0, 0)),
+        )),),
+        codebase_section(ERP, [
+            "Median cost per run: $1.00 over the last 3 accepted runs; "
+            "nothing earlier to compare with.",
+            "Median cost per 100 lines of code: $0.75 over the last 3 accepted runs "
+            "(2 with lines of code changed); nothing earlier to compare with.",
+        ], [
+            cost_row(3, "accepted", ["$1.00", "$0.00", "$0.00", "$1.00", "200", "0", "0", "$0.50", "0"]),
+            cost_row(2, "accepted", ["$1.00", "$0.00", "$0.00", "$1.00", "", "", "", "", "0"]),
+            cost_row(1, "accepted", ["$1.00", "$0.00", "$0.00", "$1.00", "100", "0", "0", "$1.00", "0"]),
+        ]),
+        id="a_per_100_line_with_an_unsized_accepted_run",
     ),
     pytest.param(lambda v: (), '<p id="no-costs">No run has a recorded cost yet</p>\n',
                  id="no_costs"),
