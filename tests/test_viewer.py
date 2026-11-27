@@ -41,6 +41,7 @@ CREATE TABLE runs (
     child_pgid      INTEGER,
     created_at      TEXT    NOT NULL,
     ended_at        TEXT,
+    run_kind        TEXT    NOT NULL DEFAULT 'change',
     CHECK ((state = 'ended') = (outcome IS NOT NULL))
 );
 CREATE UNIQUE INDEX one_open_run ON runs ((state != 'ended')) WHERE state != 'ended';
@@ -68,7 +69,23 @@ CREATE TABLE runs (
     child_pgid      INTEGER,
     created_at      TEXT    NOT NULL,
     ended_at        TEXT,
+    run_kind        TEXT    NOT NULL DEFAULT 'change',
     CHECK ((state = 'ended') = (outcome IS NOT NULL))
+);
+"""
+
+# The ``questions`` table, exactly as docs/run-store.md gives it.
+QUESTIONS_DDL = """
+CREATE TABLE questions (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id       INTEGER NOT NULL REFERENCES runs(id),
+    step         TEXT    NOT NULL,
+    asked_by     TEXT,
+    question     TEXT    NOT NULL,
+    answer       TEXT,
+    answered_by  TEXT    CHECK (answered_by IN ('lead','operator')),
+    asked_at     TEXT    NOT NULL,
+    answered_at  TEXT
 );
 """
 
@@ -173,48 +190,61 @@ def checks_json(*checks):
 def insert_detail_run(
     path, run_id=7, request=RUN_REQUEST, target=RUN_TARGET, branch=RUN_BRANCH,
     state="ended", outcome="accepted", reason=RUN_REASON, attempt_limit=3,
-    created_at=CREATED, ended_at=ENDED,
+    created_at=CREATED, ended_at=ENDED, run_kind="change",
 ):  # fmt: skip
     """Insert one run, every column the run page reads given; ended by default."""
     execute_sql(
         path,
         "INSERT INTO runs (id, request, target, base_commit, branch, state, outcome, "
-        "reason, attempt_limit, created_at, ended_at) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "reason, attempt_limit, created_at, ended_at, run_kind) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (run_id, request, target, "abc123", branch, state, outcome, reason)
-        + (attempt_limit, created_at, ended_at),
+        + (attempt_limit, created_at, ended_at, run_kind),
     )
 
 
 def insert_step(
     path, run_id=7, step_id=None, name="test", kind="agent", persona="tester",
     attempt=1, checks=None, passed=1, started_at=CREATED, ended_at=ENDED,
-    asked="do the work", produced=None,
+    asked="do the work", produced=None, cost_estimate=None,
 ):  # fmt: skip
     """Insert one row into a ``steps`` table; finished and passed by default."""
     execute_sql(
         path,
         "INSERT INTO steps (id, run_id, name, kind, persona, attempt, asked, produced, "
-        "checks, passed, started_at, ended_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "checks, passed, started_at, ended_at, cost_estimate) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (step_id, run_id, name, kind, persona, attempt, asked, produced, checks)
-        + (passed, started_at, ended_at),
+        + (passed, started_at, ended_at, cost_estimate),
     )
 
 
 def insert_event(
     path, run_id=7, step_id=1, event_id=None, at=CREATED, kind="check", summary="ran",
+    payload="{}",
 ):  # fmt: skip
     """Insert one row into the ``events`` table; of step 1 of run 7 by default."""
     execute_sql(
         path,
         "INSERT INTO events (id, run_id, step_id, at, kind, summary, payload) "
-        "VALUES (?, ?, ?, ?, ?, ?, '{}')",
-        (event_id, run_id, step_id, at, kind, summary),
+        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+        (event_id, run_id, step_id, at, kind, summary, payload),
+    )
+
+
+def insert_question(path, run_id=7, answered_by="operator", answer="yes"):
+    """Insert one row into the ``questions`` table; answered by the operator by default."""
+    execute_sql(
+        path,
+        "INSERT INTO questions (run_id, step, question, answer, answered_by, asked_at) "
+        "VALUES (?, 'plan', 'which?', ?, ?, ?)",
+        (run_id, answer, answered_by, CREATED),
     )
 
 
 def make_run_db(
-    home, runs=(), steps=(), steps_table=True, events=(), runs_ddl=RUNS_DDL
+    home, runs=(), steps=(), steps_table=True, events=(), runs_ddl=RUNS_DDL,
+    questions=(),
 ):  # fmt: skip
     """Create ``home/factory.db`` with the documented ``runs`` and ``steps`` tables.
 
@@ -223,16 +253,22 @@ def make_run_db(
     ``steps_table=False`` the ``steps`` table is left out. The ``events`` table is
     always made; ``events`` are mappings for ``insert_event``. ``runs_ddl`` makes
     the ``runs`` table (``QUEUEING_RUNS_DDL`` for runs queued behind the open one).
+    The ``questions`` table is always made; ``questions`` are mappings for
+    ``insert_question``.
     """
     home.mkdir(parents=True, exist_ok=True)
     path = home / "factory.db"
-    execute_sql(path, runs_ddl + (STEPS_DDL if steps_table else "") + EVENTS_DDL)
+    execute_sql(
+        path, runs_ddl + (STEPS_DDL if steps_table else "") + EVENTS_DDL + QUESTIONS_DDL
+    )
     for run in runs:
         insert_detail_run(path, **run)
     for step in steps:
         insert_step(path, **step)
     for event in events:
         insert_event(path, **event)
+    for question in questions:
+        insert_question(path, **question)
     return path
 
 
@@ -461,7 +497,10 @@ def render_step(viewer, step, events=(), read_at=ENDED_DT, run_id=7, step_id=12)
 
 # ---------------------------------------------------------------- helpers: expected HTML
 
-RUNS_LINK_LINE = '<p><a id="runs-link" href="/runs">All runs</a></p>\n'
+RUNS_LINK_LINE = (
+    '<p><a id="runs-link" href="/runs">All runs</a></p>\n'
+    '<p><a id="costs-link" href="/costs">Costs</a></p>\n'
+)
 COUNT_LINE = '<p>Runs recorded: <strong id="run-count">{}</strong></p>\n'
 COUNT_3 = COUNT_LINE.format(3)
 # ``{db}`` is the escaped path of the database the count could not be read from.
@@ -803,6 +842,7 @@ READERS = [
     pytest.param(lambda viewer: viewer.read_run_page_data(7), id="read_run_page_data"),
     pytest.param(lambda v: v.read_step_page_data(7, 1), id="read_step_page_data"),
 ]
+COSTS_READER = pytest.param(lambda v: v.read_costs_page_data(), id="read_costs_page_data")
 
 # ---------------------------------------- db_path, UNREADABLE and the hand-off types
 
@@ -862,6 +902,11 @@ def test_unreadable_is_not_none_and_not_equal_to_a_count_or_a_run(viewer):
         ("RunPageData", "run_id run steps events read_at"),
         ("Stage", "name by group state tries"),
         ("Card", "id state outcome request stages"),
+        ("ChangeSize", "code tests docs"),
+        ("RunCost", "id target kind state outcome created_at design build review size questions"),
+        ("Trend", "recent recent_runs before before_runs"),
+        ("Codebase", "target runs"),
+        ("CostsPageData", "codebases"),
     ],
 )
 def test_hand_off_type_has_its_fields_in_order(viewer, name, fields):
@@ -1043,7 +1088,7 @@ def test_read_page_data_count_and_latest_run_come_from_the_same_moment(
 # ----- every reader: unreadable databases, one read-only connection, no writes, read_at
 
 
-@pytest.mark.parametrize("read", READERS)
+@pytest.mark.parametrize("read", READERS + [COSTS_READER])
 @pytest.mark.parametrize("break_database", UNREADABLE_DATABASES)
 def test_every_reader_marks_every_fact_unreadable_when(
     viewer, home, read, break_database
@@ -1052,7 +1097,7 @@ def test_every_reader_marks_every_fact_unreadable_when(
     assert all(fact is viewer.UNREADABLE for fact in facts(read(viewer)))
 
 
-@pytest.mark.parametrize("read", READERS)
+@pytest.mark.parametrize("read", READERS + [COSTS_READER])
 def test_every_reader_marks_every_fact_unreadable_when_connect_raises(
     viewer, home, monkeypatch, read
 ):
@@ -1065,7 +1110,7 @@ def test_every_reader_marks_every_fact_unreadable_when_connect_raises(
     assert all(fact is viewer.UNREADABLE for fact in facts(read(viewer)))
 
 
-@pytest.mark.parametrize("read", READERS)
+@pytest.mark.parametrize("read", READERS + [COSTS_READER])
 @pytest.mark.parametrize("build, opened", DATABASE_STATES)
 def test_every_reader_opens_one_read_only_connection_and_closes_it_once(
     viewer, home, monkeypatch, read, build, opened
@@ -1079,7 +1124,7 @@ def test_every_reader_opens_one_read_only_connection_and_closes_it_once(
     assert [proxy.close_calls for proxy in proxies] == [1] * opened
 
 
-@pytest.mark.parametrize("read", READERS)
+@pytest.mark.parametrize("read", READERS + [COSTS_READER])
 @pytest.mark.parametrize("build, opened", DATABASE_STATES)
 def test_every_reader_leaves_every_file_as_it_was(viewer, home, read, build, opened):
     def files():
@@ -1094,12 +1139,12 @@ def test_every_reader_leaves_every_file_as_it_was(viewer, home, read, build, ope
     assert files() == before
 
 
-@pytest.mark.parametrize("read", READERS)
+@pytest.mark.parametrize("read", READERS + [COSTS_READER])
 def test_every_reader_sees_rows_inserted_since_its_last_call(viewer, home, read):
     path = make_run_db(home, runs=[{}])
     before = facts(read(viewer))
     insert_detail_run(path, run_id=8)
-    insert_step(path)
+    insert_step(path, cost_estimate=1.0)
     assert facts(read(viewer)) != before
 
 
@@ -1125,6 +1170,13 @@ FAILING_STATEMENTS = [
     pytest.param(
         READERS[3].values[0], "events", lambda v: [step_detail(v, step_id=1), v.UNREADABLE],
         id="the_events_keeping_the_step",
+    ),
+    pytest.param(
+        COSTS_READER.values[0], "questions", lambda v: [v.UNREADABLE], id="every_cost_on_questions"
+    ),
+    pytest.param(
+        COSTS_READER.values[0], "change_size", lambda v: [v.UNREADABLE],
+        id="every_cost_on_change_sizes",
     ),
 ]  # fmt: skip
 
@@ -2388,6 +2440,248 @@ def test_render_step_page_escapes_every_stored_text_at_once(viewer):
     assert page.count(html.escape(nasty)) == 9
 
 
+# ------------------------------------------------------------------------ the Costs page
+
+ERP = "/work/bttr_erp"
+
+
+def size_payload(code=(150, 50), tests=(30, 10), docs=(5, 5)):
+    """A ``change_size`` event's payload, from (added, removed) for each part."""
+    parts = {"code": code, "tests": tests, "docs": docs, "other": (1, 1)}
+    return json.dumps(
+        {part: {"added": a, "removed": r, "files": 1} for part, (a, r) in parts.items()}
+    )
+
+
+def run_cost(
+    viewer, run_id=7, outcome="accepted", design=0.0, build=0.0, review=0.0, size=None,
+    target=ERP, kind="change", created_at=CREATED_DT, questions=0,
+):  # fmt: skip
+    """A hand-built ``RunCost``; with outcome "" it is a run still working."""
+    return viewer.RunCost(
+        id=run_id, target=target, kind=kind, state="ended" if outcome else "working",
+        outcome=outcome, created_at=created_at, design=design, build=build,
+        review=review, size=size, questions=questions,
+    )  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    "name, phase",
+    [("plan", "design"), ("check_plan", "design"), ("dialogue_critic", "design"),
+     ("answer_question", "design"), ("write_tests", "build"), ("build", "build"),
+     ("probe", "build"), ("tidy_code", "build"), ("review", "review"),
+     ("document", "review"), ("test", "review"), ("dialogue", "review"), ("", "review")],
+)  # fmt: skip
+def test_step_phase_of(viewer, name, phase):
+    assert viewer.step_phase(name) == phase
+
+
+def test_read_costs_page_data_gives_each_codebase_its_costed_runs_sizes_and_questions(
+    viewer, home
+):
+    # Run 6, the newest, has no recorded cost, so it has no row and RUN_TARGET comes first.
+    make_run_db(
+        home,
+        runs=[{"run_id": 2, "target": ERP, "outcome": "rejected"}, {"run_id": 3, "target": ERP},
+              {"run_id": 5, "run_kind": "tidy-code", **RUNNING}, {"run_id": 6, "target": ERP}],
+        steps=[{"run_id": 2, "name": "document", "cost_estimate": 0.25},
+               {"run_id": 3, "name": "plan", "cost_estimate": 0.5},
+               {"run_id": 3, "name": "build", "cost_estimate": 1.0},
+               {"run_id": 3, "name": "build", "attempt": 2, "cost_estimate": 0.25},
+               {"run_id": 3, "name": "review", "cost_estimate": 0.75},
+               {"run_id": 3, "name": "test", "kind": "code"},
+               {"run_id": 5, "name": "write_tests", "cost_estimate": 2.0},
+               {"run_id": 6, "name": "test", "kind": "code"}],
+        events=[{"run_id": 3, "kind": "change_size", "payload": size_payload(code=(10, 0))},
+                {"run_id": 3, "kind": "change_size", "payload": size_payload()},
+                {"run_id": 3, "kind": "check"},
+                {"run_id": 6, "kind": "change_size", "payload": size_payload()}],
+        questions=[{"run_id": 3}, {"run_id": 3, "answered_by": "lead"},
+                   {"run_id": 3, "answered_by": None, "answer": None}, {"run_id": 5}],
+    )  # fmt: skip
+    erp = viewer.Codebase(ERP, (
+        run_cost(viewer, 3, design=0.5, build=1.25, review=0.75,
+                 size=viewer.ChangeSize(200, 40, 10), questions=1),
+        run_cost(viewer, 2, "rejected", review=0.25),
+    ))  # fmt: skip
+    other = viewer.Codebase(RUN_TARGET, (
+        run_cost(viewer, 5, "", build=2.0, target=RUN_TARGET, kind="tidy-code", questions=1),
+    ))  # fmt: skip
+    assert viewer.read_costs_page_data() == viewer.CostsPageData((other, erp))
+
+
+def test_read_costs_page_data_is_unreadable_without_a_questions_table(viewer, home):
+    path = make_run_db(home, runs=[{}], steps=[{"cost_estimate": 1.0}])
+    execute_sql(path, "DROP TABLE questions")
+    assert viewer.read_costs_page_data().codebases is viewer.UNREADABLE
+
+
+NO_CODE_PART = json.dumps({k: v for k, v in json.loads(size_payload()).items() if k != "code"})
+
+
+@pytest.mark.parametrize(
+    "payload, size",
+    [pytest.param(size_payload(), (200, 40, 10), id="added_plus_removed_for_each_part"),
+     pytest.param("not json", None, id="none_for_text_that_is_not_json"),
+     pytest.param("[1, 2]", None, id="none_for_a_json_list"),
+     pytest.param(NO_CODE_PART, None, id="none_when_code_is_missing"),
+     pytest.param(size_payload(code=("150", 50)), None, id="none_when_added_is_a_string"),
+     pytest.param(size_payload(code=(True, 50)), None, id="none_when_added_is_true")],
+)  # fmt: skip
+def test_read_costs_page_data_change_size_is(viewer, home, payload, size):
+    event = {"kind": "change_size", "payload": payload}
+    make_run_db(home, runs=[{}], steps=[{"cost_estimate": 1.0}], events=[event])
+    (codebase,) = viewer.read_costs_page_data().codebases
+    assert codebase.runs[0].size == (None if size is None else viewer.ChangeSize(*size))
+
+
+@pytest.mark.parametrize(
+    "size, per_100",
+    [pytest.param(None, None, id="none_without_a_size"),
+     pytest.param((0, 40, 10), None, id="none_when_no_code_changed"),
+     pytest.param((200, 0, 0), 1.25, id="the_cost_of_each_100_code_lines")],
+)  # fmt: skip
+def test_run_cost_per_100_lines_is(viewer, size, per_100):
+    size = None if size is None else viewer.ChangeSize(*size)
+    run = run_cost(viewer, design=1.0, build=1.0, review=0.5, size=size)
+    assert run.total == 2.5
+    assert run.per_100_lines == per_100
+
+
+def runs_of(viewer, runs):
+    """Hand-built runs, newest first, from (outcome, cost, code lines or None)."""
+    return tuple(
+        run_cost(viewer, n, outcome, review=cost,
+                 size=None if code is None else viewer.ChangeSize(code, 0, 0))
+        for n, (outcome, cost, code) in zip(range(len(runs), 0, -1), runs)
+    )  # fmt: skip
+
+
+# The runs, newest first; the cost trend; the per-100 trend's (recent, before) medians.
+TREND_CASES = [
+    pytest.param([("rejected", 1.0, 100)], (None, 0, None, 0), (None, None),
+                 id="no_accepted_runs"),
+    pytest.param([("accepted", c, None) for c in (3.0, 1.0, 2.0)], (2.0, 3, None, 0),
+                 (None, None), id="three_accepted_runs_and_nothing_before"),
+    pytest.param([("accepted", float(c), 100) for c in range(1, 26)], (5.5, 10, 15.5, 10),
+                 (5.5, 15.5), id="windows_of_ten_and_ten_the_oldest_five_ignored"),
+    pytest.param([("accepted", 1.0, None), ("rejected", 100.0, None), ("", 100.0, None),
+                  ("accepted", 3.0, None), ("accepted", 2.0, None)], (2.0, 3, None, 0),
+                 (None, None), id="rejected_and_open_runs_skipped"),
+    pytest.param([("accepted", 1.0, None), ("accepted", 4.0, None)], (2.5, 2, None, 0),
+                 (None, None), id="an_even_count_takes_the_mean_of_the_middle_two"),
+    pytest.param([("accepted", 2.0, 200), ("accepted", 9.0, None), ("accepted", 3.0, 0),
+                  ("accepted", 4.0, 100)], (3.5, 4, None, 0), (2.5, None),
+                 id="per_100_leaves_out_runs_without_a_value"),
+]  # fmt: skip
+
+
+@pytest.mark.parametrize("runs, cost_trend, per_100", TREND_CASES)
+def test_codebase_trend_with(viewer, runs, cost_trend, per_100):
+    codebase = viewer.Codebase(ERP, runs_of(viewer, runs))
+    assert codebase.cost_trend == viewer.Trend(*cost_trend)
+    assert (codebase.per_100_trend.recent, codebase.per_100_trend.before) == per_100
+
+
+@pytest.mark.parametrize(
+    "trend, words",
+    [pytest.param((7.0, 10, 10.0, 10), "$7.00 over the last 10 accepted runs, against "
+                  "$10.00 over the 10 before them: down 30%.", id="down"),
+     pytest.param((11.2, 10, 10.0, 4), "$11.20 over the last 10 accepted runs, against "
+                  "$10.00 over the 4 before them: up 12%.", id="up"),
+     pytest.param((10.04, 10, 10.0, 10), "$10.04 over the last 10 accepted runs, against "
+                  "$10.00 over the 10 before them: unchanged.", id="a_change_rounding_to_0"),
+     pytest.param((0.0, 2, 0.0, 3), "$0.00 over the last 2 accepted runs, against "
+                  "$0.00 over the 3 before them: unchanged.", id="nothing_against_nothing"),
+     pytest.param((1234.5, 2, 0.0, 3), "$1,234.50 over the last 2 accepted runs, against "
+                  "$0.00 over the 3 before them: up from nothing.", id="some_against_nothing"),
+     pytest.param((2.5, 3, None, 0), "$2.50 over the last 3 accepted runs; "
+                  "nothing earlier to compare with.", id="nothing_before"),
+     pytest.param((None, 0, None, 0), "nothing to measure yet.", id="nothing_at_all"),
+     pytest.param((2.5, 1, 1.0, 1), "$2.50 over the last 1 accepted run, against "
+                  "$1.00 over the 1 before them: up 150%.", id="one_run_each")],
+)  # fmt: skip
+def test_trend_sentence_says(viewer, trend, words):
+    sentence = viewer._trend_sentence("Median cost per run", viewer.Trend(*trend))
+    assert sentence == f"Median cost per run: {words}"
+
+
+COSTS_NOTE_LINE = (
+    '<p id="costs-note">Costs are the agent program\'s estimates at API prices, in US '
+    "dollars. A run still open shows what it has spent so far.</p>\n"
+)
+NUM_HEADINGS = ("Cost", "Design", "Tests and build", "Review and docs", "Code lines",
+                "Test lines", "Doc lines", "Per 100 lines", "Questions")  # fmt: skip
+COSTS_TABLE_OPEN = (
+    '<table class="costs">\n<thead>\n<tr>'
+    + "".join(f"<th>{h}</th>" for h in ("Run", "Date", "Kind", "Outcome"))
+    + "".join(f'<th class="num">{h}</th>' for h in NUM_HEADINGS)
+    + "</tr>\n</thead>\n<tbody>\n"
+)
+NOTHING_EARLIER = " over the last 1 accepted run; nothing earlier to compare with."
+
+
+def cost_row(run_id, status, cells, date="2026-11-18", kind="change"):
+    """The Costs page's line for one run; ``cells`` are its numeric cells, escaped."""
+    return (
+        f'<tr id="cost-run-{run_id}"><td><a href="/runs/{run_id}">{run_id}</a></td>'
+        f'<td>{date}</td><td>{kind}</td><td data-status="{status}">{status}</td>'
+        + "".join(f'<td class="num">{cell}</td>' for cell in cells) + "</tr>\n"
+    )
+
+
+def codebase_section(target, trends, rows):
+    """The Costs page's section for one codebase; the texts already escaped."""
+    return (
+        f'<section class="codebase">\n<h2>{target}</h2>\n'
+        + "".join(f'<p class="trend">{trend}</p>\n' for trend in trends)
+        + COSTS_TABLE_OPEN + "".join(rows) + TABLE_CLOSE + "</section>\n"
+    )
+
+
+RENDERED_COSTS = [
+    pytest.param(
+        lambda v: (v.Codebase(ERP, (
+            run_cost(v, 10, "", build=2.0),
+            run_cost(v, 9, design=0.5, build=1.25, review=0.75,
+                     size=v.ChangeSize(200, 40, 10), questions=1),
+            run_cost(v, 8, "rejected", review=0.25, created_at=None),
+        )),),
+        codebase_section(ERP, [
+            "Median cost per run: $2.50" + NOTHING_EARLIER,
+            "Median cost per 100 lines of code: $1.25" + NOTHING_EARLIER,
+        ], [
+            cost_row(10, "working", ["$2.00 so far", "$0.00", "$2.00", "$0.00", "", "", "", "", "0"]),
+            cost_row(9, "accepted", ["$2.50", "$0.50", "$1.25", "$0.75", "200", "40", "10", "$1.25", "1"]),
+            cost_row(8, "rejected", ["$0.25", "$0.00", "$0.00", "$0.25", "", "", "", "", "0"],
+                     date="unknown"),
+        ]),
+        id="an_open_an_ended_and_an_unsized_run",
+    ),
+    pytest.param(
+        lambda v: (v.Codebase(NASTY_NAME, (
+            run_cost(v, review=1.0, target=NASTY_NAME, kind=NASTY_NAME),
+        )),),
+        codebase_section(html.escape(NASTY_NAME), [
+            "Median cost per run: $1.00" + NOTHING_EARLIER,
+            "Median cost per 100 lines of code: nothing to measure yet.",
+        ], [cost_row(7, "accepted", ["$1.00", "$0.00", "$0.00", "$1.00", "", "", "", "", "0"],
+                     kind=html.escape(NASTY_NAME))]),
+        id="markup_in_the_target_and_kind_escaped",
+    ),
+    pytest.param(lambda v: (), '<p id="no-costs">No run has a recorded cost yet</p>\n',
+                 id="no_costs"),
+    pytest.param(lambda v: v.UNREADABLE, '<p id="costs-unavailable">Costs unavailable: could '
+                 "not read the runs, steps, events and questions tables</p>\n", id="unreadable"),
+]  # fmt: skip
+
+
+@pytest.mark.parametrize("codebases, body", RENDERED_COSTS)
+def test_render_costs_page_is_exactly_the_planned_document_for(viewer, codebases, body):
+    page = viewer.render_costs_page(viewer.CostsPageData(codebases(viewer)))
+    assert page == document("Costs - tomfactory viewer", "Costs", COSTS_NOTE_LINE + body)
+
+
 # --------------------------------------------------------------------- the HTTP server
 
 # Each page: its path, and the page the two lower layers give for it.
@@ -2407,6 +2701,9 @@ PAGES = [
         "/runs/7/steps/1", lambda v: v.render_step_page(v.read_step_page_data(7, 1)),
         id="step",
     ),
+    pytest.param(
+        "/costs", lambda v: v.render_costs_page(v.read_costs_page_data()), id="costs"
+    ),
 ]  # fmt: skip
 
 
@@ -2416,8 +2713,9 @@ def test_get_answers_200_with_the_page_rendered_from_what_was_read(
     viewer, home, port, path, page, query
 ):
     # Every run and step here has ended, so no page depends on when it was read.
-    run = {"request": "café ✓", "reason": "terminé ✓"}
-    make_run_db(home, runs=[run], steps=[{"asked": "écris ✓"}], events=[{}])
+    run = {"request": "café ✓", "reason": "terminé ✓", "target": "/work/café"}
+    step = {"asked": "écris ✓", "cost_estimate": 1.0}
+    make_run_db(home, runs=[run], steps=[step], events=[{}])
     status, headers, body = fetch(port, path + query)
     assert status == 200
     assert headers["Content-Type"].replace(" ", "").lower() == "text/html;charset=utf-8"
@@ -2525,7 +2823,7 @@ NOT_RUN_PAGE_PATHS = (
     "/nope /index.html /runs.html /runs/ /runs/abc /runs/0 /runs/07 /runs/007 /runs/7/ "
     "/runs/1234567890123456789 /runs/-7 /runs/+7 /runs/7.0 /runs/7abc /runs/abc7 "
     "/runs/0x7 /runs/7/steps /runs//7 /runs/7/?x=1 /Runs/7 /run/7 /7 "
-    "/runs/7/steps/ /runs/7/steps/0 /runs/7/steps/abc /runs/7/steps/1/"
+    "/runs/7/steps/ /runs/7/steps/0 /runs/7/steps/abc /runs/7/steps/1/ /costs/"
 ).split()
 
 

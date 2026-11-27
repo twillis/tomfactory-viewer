@@ -1,6 +1,6 @@
 """Hello-world observability pages for the factory.
 
-Serves four pages. The home page, at ``/``, says hello and shows how many runs
+Serves five pages. The home page, at ``/``, says hello and shows how many runs
 the factory has recorded, plus the outcome and reason of the most recent run;
 it shows first the run that holds the line, not ended and not queued: its id, the
 first words of its request and the step it is on now. The runs page, at ``/runs``,
@@ -9,7 +9,9 @@ lists every run, newest first, and marks the run that holds the line. The run pa
 events of the run; until the run has ended it also says which step the run is on
 now and reloads itself every 5 seconds. The step page, at
 ``/runs/<id>/steps/<step id>``, shows one step in full: what it was asked, what
-it produced, its checks and its events. Uses only the Python standard library.
+it produced, its checks and its events. The Costs page, at ``/costs``, shows per
+codebase what each run cost, by phase and per 100 lines of code changed, and the
+trend over the latest accepted runs. Uses only the Python standard library.
 
 The home page also draws a board, one card per recent run in a column by stage
 group, queued runs in line, first in line first, and the run page a pipeline strip, the run's stages left to right. Both come
@@ -20,7 +22,7 @@ factory, read-only, changes nothing in its home.
 
 There are three layers: data (``read_*``), presentation (``render_*``) and HTTP
 (``_Handler``). The data layer hands the presentation layer one ``PageData``,
-``RunsPageData``, ``RunPageData`` or ``StepPageData``, and for the board and the
+``RunsPageData``, ``RunPageData``, ``StepPageData`` or ``CostsPageData``, and for the board and the
 strip the ``Card``s or ``Stage``s the factory published; the presentation layer
 never reads the database, runs the factory or reads the clock.
 """
@@ -31,6 +33,7 @@ import json
 import os
 import re
 import sqlite3
+import statistics
 import subprocess
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
@@ -255,6 +258,121 @@ class StepPageData(NamedTuple):
     step: StepDetail | None | Unreadable  # None only when that run has no such step
     events: tuple[Event, ...] | Unreadable  # in the order to show them
     read_at: datetime  # UTC-aware; when the read was made
+
+
+TREND_RUNS = 10  # accepted runs in each window of a codebase's trend
+
+# Which phase a step's cost counts towards, by the step's name; every other step is "review".
+DESIGN_STEPS = frozenset({
+    "plan", "check_plan", "amend_plan", "specify", "clarify", "tasks", "analyze",
+    "recheck_plan", "merge_questions", "spike_plan", "answer_question",
+})
+DESIGN_STEP_PREFIX = "dialogue_"  # the dialogue's speakers
+BUILD_STEPS = frozenset({"write_tests", "mend_tests", "tidy_tests", "build", "tidy_code", "probe"})
+
+
+def step_phase(name: str) -> str:
+    """Return "design", "build" (tests and build) or "review" (review and docs)."""
+    if name in DESIGN_STEPS or name.startswith(DESIGN_STEP_PREFIX):
+        return "design"
+    if name in BUILD_STEPS:
+        return "build"
+    return "review"
+
+
+class ChangeSize(NamedTuple):
+    """How many lines a run changed, from its ``change_size`` event: added plus removed."""
+
+    code: int
+    tests: int
+    docs: int
+
+
+class RunCost(NamedTuple):
+    """What the Costs page knows about one run, and the rules that follow from it."""
+
+    id: int
+    target: str
+    kind: str  # runs.run_kind; "" if NULL
+    state: str
+    outcome: str  # "" until the run has ended
+    created_at: datetime | None  # UTC-aware; None if it could not be parsed
+    design: float
+    build: float  # tests and build
+    review: float  # review and docs
+    size: ChangeSize | None  # None: no change_size event, or a malformed one
+    questions: int  # questions the operator answered
+
+    @property
+    def ended(self) -> bool:
+        """Whether the run has ended: it has an outcome."""
+        return _ended(self.outcome)
+
+    @property
+    def status(self) -> str:
+        """The outcome once the run has ended, its state until then."""
+        return self.outcome if self.ended else self.state
+
+    @property
+    def total(self) -> float:
+        """What the run cost, every phase together."""
+        return self.design + self.build + self.review
+
+    @property
+    def per_100_lines(self) -> float | None:
+        """What each 100 lines of code changed cost; None if no code change is known."""
+        if self.size is None or self.size.code == 0:
+            return None
+        return self.total * 100 / self.size.code
+
+
+class Trend(NamedTuple):
+    """A median over a codebase's recent accepted runs, and over the ones before them."""
+
+    recent: float | None  # median over the recent window; None if nothing to measure
+    recent_runs: int  # accepted runs measured in that window
+    before: float | None
+    before_runs: int
+
+
+def _median(values: list[float]) -> float | None:
+    """The median of ``values``; None if there are none."""
+    return statistics.median(values) if values else None
+
+
+def _trend(runs: tuple[RunCost, ...], value: Callable[[RunCost], float | None]) -> Trend:
+    """The trend of ``value`` over the accepted ``runs`` (newest first): the newest
+    ``TREND_RUNS`` against the ``TREND_RUNS`` before them. Runs whose value is None
+    are left out of their window."""
+    accepted = [run for run in runs if run.outcome == "accepted"]
+    recent_window = accepted[:TREND_RUNS]
+    before_window = accepted[TREND_RUNS : 2 * TREND_RUNS]
+    recent = [value(run) for run in recent_window if value(run) is not None]
+    before = [value(run) for run in before_window if value(run) is not None]
+    return Trend(_median(recent), len(recent), _median(before), len(before))
+
+
+class Codebase(NamedTuple):
+    """One codebase's costed runs, and the trends that follow from them."""
+
+    target: str
+    runs: tuple[RunCost, ...]  # newest first
+
+    @property
+    def cost_trend(self) -> Trend:
+        """The median cost per run."""
+        return _trend(self.runs, lambda run: run.total)
+
+    @property
+    def per_100_trend(self) -> Trend:
+        """The median cost per 100 lines of code changed."""
+        return _trend(self.runs, lambda run: run.per_100_lines)
+
+
+class CostsPageData(NamedTuple):
+    """Everything the Costs page shows: the data layer's hand-off to presentation."""
+
+    codebases: tuple[Codebase, ...] | Unreadable  # in the order to show them
 
 
 def _connect() -> sqlite3.Connection:
@@ -541,6 +659,99 @@ def read_step_page_data(run_id: int, step_id: int) -> StepPageData:
     return StepPageData(run_id, step_id, step, events, read_at)
 
 
+def _lines_changed(part) -> int | None:
+    """Lines added plus removed in one part of a change size; None if malformed."""
+    if not isinstance(part, dict):
+        return None
+    added = part.get("added")
+    removed = part.get("removed")
+    for count in (added, removed):
+        if not isinstance(count, int) or isinstance(count, bool):
+            return None
+    return added + removed
+
+
+def _parse_change_size(value) -> ChangeSize | None:
+    """Return the size a ``change_size`` event's payload gives; None if malformed."""
+    payload = _parse_json(value, dict)
+    if payload is UNREADABLE:
+        return None
+    code = _lines_changed(payload.get("code"))
+    tests = _lines_changed(payload.get("tests"))
+    docs = _lines_changed(payload.get("docs"))
+    if code is None or tests is None or docs is None:
+        return None
+    return ChangeSize(code, tests, docs)
+
+
+def read_costs_page_data() -> CostsPageData:
+    """Read every run with a recorded cost, grouped by codebase, over one read-only
+    connection.
+
+    All four statements run inside one read transaction, so they describe the same
+    moment. If any of them, or the database, could not be read, ``codebases`` is
+    ``UNREADABLE``. Runs are newest first, and codebases ordered by their newest run.
+    """
+    try:
+        conn = _connect()
+    except sqlite3.Error:
+        return CostsPageData(UNREADABLE)
+    try:
+        conn.execute("BEGIN")
+        runs = conn.execute(
+            "SELECT id, target, run_kind, state, outcome, created_at FROM runs "
+            "WHERE id IN (SELECT run_id FROM steps WHERE cost_estimate IS NOT NULL) "
+            "ORDER BY id DESC"
+        ).fetchall()
+        step_costs = conn.execute(
+            "SELECT run_id, name, SUM(cost_estimate) FROM steps "
+            "WHERE cost_estimate IS NOT NULL GROUP BY run_id, name"
+        ).fetchall()
+        sizes = conn.execute(
+            "SELECT run_id, payload FROM events WHERE kind = 'change_size' ORDER BY id"
+        ).fetchall()
+        questions = conn.execute(
+            "SELECT run_id, COUNT(*) FROM questions "
+            "WHERE answered_by = 'operator' GROUP BY run_id"
+        ).fetchall()
+    except sqlite3.Error:
+        return CostsPageData(UNREADABLE)
+    finally:
+        conn.close()
+
+    phases_by_run: dict[int, dict[str, float]] = {}
+    for run_id, name, cost in step_costs:
+        phases = phases_by_run.setdefault(run_id, {"design": 0.0, "build": 0.0, "review": 0.0})
+        phases[step_phase(name or "")] += cost
+
+    # Rows are in id order, so a run's newest event is the one kept.
+    size_by_run = {run_id: _parse_change_size(payload) for run_id, payload in sizes}
+    questions_by_run = dict(questions)
+
+    runs_by_target: dict[str, list[RunCost]] = {}
+    for run_id, target, kind, state, outcome, created_at in runs:
+        phases = phases_by_run[run_id]
+        run = RunCost(
+            id=run_id,
+            target=target or "",
+            kind=kind or "",
+            state=state or "",
+            outcome=outcome or "",
+            created_at=_parse_time(created_at),
+            design=phases["design"],
+            build=phases["build"],
+            review=phases["review"],
+            size=size_by_run.get(run_id),
+            questions=questions_by_run.get(run_id, 0),
+        )
+        runs_by_target.setdefault(run.target, []).append(run)
+
+    codebases = tuple(
+        Codebase(target, tuple(target_runs)) for target, target_runs in runs_by_target.items()
+    )
+    return CostsPageData(codebases)
+
+
 def factory_path() -> Path:
     """Return the folder of the factory's code, read from the environment now.
 
@@ -799,6 +1010,8 @@ table#runs th:nth-child(5), table#steps th:nth-child(3), table#steps th:nth-chil
 .check-failed::before { content: "\\2717\\00a0"; }
 .check-name { width: 1%; white-space: nowrap; }
 .check-result { width: 1%; }
+table.costs .num { text-align: right; white-space: nowrap; }
+.trend { margin: 0.3rem 0; }
 
 /* Outcome words: a colour, a symbol and the word itself. */
 [data-status], [data-result] { font-weight: 600; }
@@ -1239,6 +1452,7 @@ def render_page(
         f"{_render_open_run(open_run)}"
         f"{_render_board(board)}"
         '<p><a id="runs-link" href="/runs">All runs</a></p>\n'
+        '<p><a id="costs-link" href="/costs">Costs</a></p>\n'
         f"{status}\n"
         f"{_render_latest(latest)}",
     )
@@ -2065,6 +2279,117 @@ def render_step_page(data: StepPageData) -> str:
     return _document(f"{heading} - tomfactory viewer", f"<h1>{heading}</h1>\n" + body)
 
 
+def _money(amount: float) -> str:
+    """Return an amount of US dollars as shown, e.g. ``$1,234.50``."""
+    return f"${amount:,.2f}"
+
+
+def _change_words(recent: float, before: float) -> str:
+    """Return how ``recent`` compares with ``before``: "down 30%", "up 12%" and so on."""
+    if before == 0:
+        return "unchanged" if recent == 0 else "up from nothing"
+    percent = round((recent - before) / before * 100)
+    if percent < 0:
+        return f"down {-percent}%"
+    if percent > 0:
+        return f"up {percent}%"
+    return "unchanged"
+
+
+def _accepted_runs(count: int) -> str:
+    """Return e.g. "1 accepted run" or "10 accepted runs"."""
+    if count == 1:
+        return "1 accepted run"
+    return f"{count} accepted runs"
+
+
+def _trend_sentence(label: str, trend: Trend) -> str:
+    """Return the sentence that says a trend in words."""
+    if trend.recent is None:
+        return f"{label}: nothing to measure yet."
+    recent = f"{_money(trend.recent)} over the last {_accepted_runs(trend.recent_runs)}"
+    if trend.before is None:
+        return f"{label}: {recent}; nothing earlier to compare with."
+    change = _change_words(trend.recent, trend.before)
+    before = f"{_money(trend.before)} over the {trend.before_runs} before them"
+    return f"{label}: {recent}, against {before}: {change}."
+
+
+# The Costs table's headings: the run's own, then the numeric ones, right-aligned.
+COST_HEADINGS = ("Run", "Date", "Kind", "Outcome")
+COST_NUM_HEADINGS = (
+    "Cost", "Design", "Tests and build", "Review and docs", "Code lines", "Test lines",
+    "Doc lines", "Per 100 lines", "Questions",
+)
+
+
+def _render_cost_row(run: RunCost) -> str:
+    """Return the Costs table's line for one run, ending in a newline."""
+    date = "unknown" if run.created_at is None else run.created_at.strftime("%Y-%m-%d")
+    cost = _money(run.total)
+    if not run.ended:
+        cost += " so far"
+    if run.size is None:
+        sizes = ["", "", ""]
+    else:
+        sizes = [str(run.size.code), str(run.size.tests), str(run.size.docs)]
+    per_100 = "" if run.per_100_lines is None else _money(run.per_100_lines)
+    numbers = [
+        cost, _money(run.design), _money(run.build), _money(run.review),
+        *sizes, per_100, str(run.questions),
+    ]
+    return (
+        f'<tr id="cost-run-{run.id}"><td><a href="/runs/{run.id}">{run.id}</a></td>'
+        f"<td>{date}</td><td>{html.escape(run.kind)}</td>"
+        f"<td{_status_hook(run.status)}>{html.escape(run.status)}</td>"
+        + "".join(f'<td class="num">{number}</td>' for number in numbers)
+        + "</tr>\n"
+    )
+
+
+def _render_codebase(codebase: Codebase) -> str:
+    """Return the Costs page's section for one codebase: its trend, then its runs."""
+    trends = (
+        _trend_sentence("Median cost per run", codebase.cost_trend),
+        _trend_sentence("Median cost per 100 lines of code", codebase.per_100_trend),
+    )
+    headings = "".join(f"<th>{heading}</th>" for heading in COST_HEADINGS) + "".join(
+        f'<th class="num">{heading}</th>' for heading in COST_NUM_HEADINGS
+    )
+    return (
+        '<section class="codebase">\n'
+        f"<h2>{html.escape(codebase.target)}</h2>\n"
+        + "".join(f'<p class="trend">{trend}</p>\n' for trend in trends)
+        + '<table class="costs">\n'
+        "<thead>\n"
+        f"<tr>{headings}</tr>\n"
+        "</thead>\n"
+        "<tbody>\n"
+        + "".join(_render_cost_row(run) for run in codebase.runs)
+        + "</tbody>\n"
+        "</table>\n"
+        "</section>\n"
+    )
+
+
+def render_costs_page(data: CostsPageData) -> str:
+    """Return the full HTML Costs page: each codebase's trend and costed runs."""
+    note = (
+        '<p id="costs-note">Costs are the agent program\'s estimates at API prices, '
+        "in US dollars. A run still open shows what it has spent so far.</p>\n"
+    )
+    if data.codebases is UNREADABLE:
+        listing = (
+            '<p id="costs-unavailable">Costs unavailable: could not read the runs, '
+            "steps, events and questions tables</p>\n"
+        )
+    elif not data.codebases:
+        listing = '<p id="no-costs">No run has a recorded cost yet</p>\n'
+    else:
+        listing = "".join(_render_codebase(codebase) for codebase in data.codebases)
+    return _document("Costs - tomfactory viewer", "<h1>Costs</h1>\n" + note + listing)
+
+
 class Response(NamedTuple):
     """What a route answers with: the HTTP status and the HTML body."""
 
@@ -2093,6 +2418,10 @@ def _step_route(run_id: str, step_id: str) -> Response:
     return Response(404 if data.step is None else 200, render_step_page(data))
 
 
+def _costs_route() -> Response:
+    return Response(200, render_costs_page(read_costs_page_data()))
+
+
 # Every path served, tried in order against the whole path. Each function takes the
 # pattern's groups as strings and returns a Response. Any other path is a 404.
 _ROUTES = (
@@ -2100,6 +2429,7 @@ _ROUTES = (
     (re.compile(r"/runs"), _runs_route),
     (re.compile(r"/runs/([1-9][0-9]{0,17})"), _run_route),
     (re.compile(r"/runs/([1-9][0-9]{0,17})/steps/([1-9][0-9]{0,17})"), _step_route),
+    (re.compile(r"/costs"), _costs_route),
 )
 
 
